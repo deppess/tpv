@@ -101,6 +101,18 @@ rules = [
 ]
 ```
 
+## Verify
+
+Each release ships a `SHA256SUMS` file signed with the project's SSH key. Download your archive with `SHA256SUMS` and `SHA256SUMS.sig` from the same release, then check the signature and the checksum:
+
+```sh
+echo 'deppes.git@pm.me namespaces="file" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJX21Jb4b349/xfKlNPQAMQ/z+Dak4+17q0gDtOjjlmK' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I deppes.git@pm.me -n file -s SHA256SUMS.sig < SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+Commits and tags are signed too, and Codeberg and GitHub show them as Verified.
+
 ## Build and test
 
 tpv is built from source, and built and tested on macOS. It needs Rust, and the Xcode command line tools for building MuPDF. Install it from a checkout, so that `.cargo/config.toml` leaves out the parts of MuPDF a PDF viewer doesn't use (`cargo install --git` doesn't read it, and builds a binary about 2 MB larger):
