@@ -471,7 +471,11 @@ fn render_loop(
                 /* What was asked of the old version goes */
                 while inbox.try_recv().is_ok() {}
                 /* A failed reload keeps showing the last good version */
-                let Ok(result) = state.load() else { continue };
+                let result = match state.load() {
+                    Ok(result) => result,
+                    Err(error) if state.cache.is_empty() => return Err(error),
+                    Err(_) => continue,
+                };
                 wake(Wake::Rendered(result));
             }
             RendererAction::ToggleInverse => {
@@ -524,15 +528,13 @@ fn render_loop(
                         .clone()
                 });
 
-                let Ok(image) = Image::new(
+                let image = Image::new(
                     &pixmap,
                     padding(),
                     request.scale,
                     region,
                     request.max_pixels,
-                ) else {
-                    continue;
-                };
+                )?;
                 wake(Wake::Rendered(RendererResult::Image {
                     page,
                     data: Some(Arc::new(RwLock::new(image))),

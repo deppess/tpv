@@ -5,11 +5,12 @@ use std::{
     time::Duration,
 };
 
-use crate::globals::{RECEIVER_GR, SOFTWARE_ID};
+use crate::globals::SOFTWARE_ID;
+use std::sync::mpsc::Receiver;
 
 /* Should be executed only after uncooking the terminal. This method expects the
  * terminal that a non-blocking and unbuffered read from stdin is possible */
-pub fn terminal_graphics_test_support() -> Result<(), String> {
+pub fn terminal_graphics_test_support(probe: &Receiver<String>) -> Result<(), String> {
     let mut handle1 = stdout().lock();
     handle1
         .write_all(b"\x1B_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1B\\")
@@ -19,11 +20,7 @@ pub fn terminal_graphics_test_support() -> Result<(), String> {
 
     /* Timeout since we don't really know yet if the kitty graphics protocol
      * is supported or not */
-    let response = RECEIVER_GR
-        .get()
-        .unwrap()
-        .lock()
-        .unwrap()
+    let response = probe
         .recv_timeout(Duration::from_millis(1000))
         .map_err(|_| {
             "kitty's graphics protocol is needed, and the terminal did not answer"

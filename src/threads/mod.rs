@@ -18,6 +18,7 @@ pub enum Wake {
     Input(InputEvent),
     Mouse(MouseEvent),
     Resize,
+    Placement(String),
     Rendered(RendererResult),
     /* The file changed on disk and settled */
     Reload,

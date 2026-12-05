@@ -77,7 +77,7 @@ Search ignores case. It runs alongside the pages, so they keep drawing and scrol
 
 In a numbered answer key, each folded entry has a small label such as **▸ 4 · Answer**. An inline answer shows **▸ Answer** after the prompt. Click the label to read the original text; click that text to fold it again. Press `a` to open the next folded answer in view. Each answer remembers its state as you scroll, until the PDF closes or reloads. Search includes open answers and skips folded ones.
 
-The labels sit over the PDF in terminal cells. At small zoom levels their edges can extend slightly beyond the text.
+After a practice prompt, a marked `Solution.` or `Solution:` can span several lines, including a displayed formula. In compact `Answers` sections and titled answer sheets, entries are folded by exercise or question; subparts printed together open as a group. The labels sit over the PDF in terminal cells. At small zoom levels their edges can extend slightly beyond the text.
 
 Set `hide_answers = false` under `[viewer]` to turn this off. Detection depends on the book's headings, bookmarks, or text, so some layouts and scanned pages may have no covers.
 
@@ -85,8 +85,8 @@ Set `hide_answers = false` under `[viewer]` to turn this off. Detection depends 
 
 The config is created on first run at `~/.config/tpv/config.toml` (or under `$XDG_CONFIG_HOME` when that is set), with a line about each setting. It lists the defaults; a setting or key left out keeps its default, so the file only needs what you change, and settings that later versions add work without touching it:
 
-- `[viewer]`: `scroll_step`, `zoom_step` (percent of the page width), `resolution` (pages are drawn at the screen's own resolution times this, again whenever the zoom changes, so they stay sharp when zoomed in; zoomed far in, the part in view is drawn sharp and the pages around it coarser until you get to them, so any zoom fits in the memory the terminal keeps for images), `page_gap`, `invert_wheel`, `link_hints` (where a hovered link points) and `remember_position`.
-- `[bindings]`: `"key" = "Action"`, added to the default keys; `"key" = ""` unbinds a default. Key syntax follows [keybinds-rs](https://github.com/rhysd/keybinds-rs/blob/main/doc/binding_syntax.md). The actions are `MoveUp`, `MoveDown`, `MoveLeft`, `MoveRight`, `NextPage`, `PrevPage`, `JumpFirstPage`, `JumpLastPage`, `CommandLine`, `Search`, `NextMatch`, `PrevMatch`, `ClearSearch`, `ShowOutline`, `HalfPageDown`, `HalfPageUp`, `ZoomIn`, `ZoomOut`, `FitWidth`, `FitPage`, `CenterViewer`, `ToggleInverse`, `ShowHelp` and `Quit`.
+- `[viewer]`: `scroll_step`, `zoom_step` (percent of the page width), `resolution` (pages are drawn at the screen's own resolution times this, again whenever the zoom changes, so they stay sharp when zoomed in; zoomed far in, the part in view is drawn sharp and the pages around it coarser until you get to them, so any zoom fits in the memory the terminal keeps for images), `page_gap`, `invert_wheel`, `link_hints` (where a hovered link points), `remember_position` and `hide_answers`.
+- `[bindings]`: `"key" = "Action"`, added to the default keys; `"key" = ""` unbinds a default. Key syntax follows [keybinds-rs](https://github.com/rhysd/keybinds-rs/blob/main/doc/binding_syntax.md). The actions are `MoveUp`, `MoveDown`, `MoveLeft`, `MoveRight`, `NextPage`, `PrevPage`, `JumpFirstPage`, `JumpLastPage`, `CommandLine`, `Search`, `NextMatch`, `PrevMatch`, `ClearSearch`, `ShowOutline`, `HalfPageDown`, `HalfPageUp`, `ZoomIn`, `ZoomOut`, `FitWidth`, `FitPage`, `CenterViewer`, `ToggleInverse`, `RevealAnswer`, `ShowHelp` and `Quit`.
 
 ## Colors
 

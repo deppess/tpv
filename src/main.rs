@@ -20,7 +20,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, RwLock};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
@@ -100,10 +100,10 @@ fn main() {
 
     /* ============================= STDIN parser thread ============================= */
     let inbox = threads::inbox();
-    RECEIVER_GR.get_or_init(|| Mutex::new(threads::event::spawn()));
+    let probe = threads::event::spawn();
 
     /* ========== Check if the terminal supports the Kitty graphics protocol ========= */
-    terminal_graphics_test_support().unwrap_or_else(|e| fail(&e));
+    terminal_graphics_test_support(&probe).unwrap_or_else(|e| fail(&e));
 
     /* ================================= Load config ================================= */
     let mut config = config_load_or_create()
@@ -184,6 +184,7 @@ fn main() {
     /* When the last frame went out, and the next one when it had to wait */
     let mut last_frame = Instant::now() - FRAME_GAP;
     let mut frame_due: Option<Instant> = None;
+    let mut placements = Placements::default();
 
     'main: loop {
         /* Wake up to write the position once the view has stayed put, to take a
@@ -193,6 +194,7 @@ fn main() {
             app.save_due.as_ref().map(|(_, at)| *at),
             message_due(&mut app),
             frame_due,
+            placements.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -211,6 +213,8 @@ fn main() {
         wakes.sort_by_key(|w| !matches!(w, Wake::Input(_)));
         let only_mouse =
             !wakes.is_empty() && wakes.iter().all(|w| matches!(w, Wake::Mouse(_)));
+        let only_replies =
+            !wakes.is_empty() && wakes.iter().all(|w| matches!(w, Wake::Placement(_)));
         let hovered = app.link.take();
         let mut clicked = false;
         let mut resized = false;
@@ -222,6 +226,7 @@ fn main() {
                 }
                 Wake::Reload => tell_renderer(&renderer, &mut app, RendererAction::Load),
                 Wake::Redraw => (),
+                Wake::Placement(reply) => placements.reply(&reply),
                 Wake::Input(input) => {
                     if handle_input(
                         input,
@@ -269,6 +274,7 @@ fn main() {
         }
 
         let now = Instant::now();
+        placements.check(now, &mut viewer, &mut app);
         if app.save_due.as_ref().is_some_and(|(_, at)| *at <= now) {
             save_state(&mut app);
         }
@@ -278,7 +284,7 @@ fn main() {
             .is_some_and(|(_, since)| *since + MESSAGE_TIME <= now);
         if shown_long {
             app.message = None;
-        } else if timed_out && frame_due.is_none() {
+        } else if (timed_out || only_replies) && frame_due.is_none() {
             /* Only the position was written: the screen is as it was */
             app.link = hovered;
             continue 'main;
@@ -303,11 +309,6 @@ fn main() {
         last_frame = Instant::now();
 
         /* ================================ Draw a frame ================================ */
-        let gr = RECEIVER_GR.get().unwrap().lock().unwrap();
-        /* Answers that came too late for the previous frame would be mistaken for
-         * this frame's */
-        while gr.try_recv().is_ok() {}
-
         let displayed = match draw_frame(&mut viewer, &renderer, &mut app) {
             Ok(displayed) => displayed,
             Err(e) => {
@@ -316,7 +317,7 @@ fn main() {
             }
         };
 
-        check_placements(&gr, displayed, &mut viewer, &mut app);
+        placements.track(displayed, &app.shown.as_ref().unwrap().pages);
     }
 
     if app.store.is_some() {

@@ -62,6 +62,13 @@ pub fn dest_top(kind: DestinationKind) -> Option<f32> {
     top.is_finite().then_some(top.max(0.0))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Preload {
+    WaitingForPage,
+    Ready,
+    Disabled,
+}
+
 pub struct Viewer {
     scale: f32,
     page_first: usize,  /* The first page in the view */
@@ -91,7 +98,7 @@ pub struct Viewer {
     last_rendered: VecDeque<usize>,
     /* Failed placements in a row, per page */
     failures: HashMap<usize, usize>,
-    preload: bool,
+    preload: Preload,
 }
 
 impl Viewer {
@@ -117,7 +124,7 @@ impl Viewer {
             memory_used: 0,
             last_rendered: VecDeque::new(),
             failures: HashMap::new(),
-            preload: true,
+            preload: Preload::WaitingForPage,
         }
     }
 
@@ -137,7 +144,7 @@ impl Viewer {
         self.widths = widths.to_owned();
         self.links = links.to_owned();
         self.failures.clear();
-        self.preload = true;
+        self.preload = Preload::WaitingForPage;
         self.revealed.clear();
         self.screen_answers.clear();
     }
@@ -769,7 +776,11 @@ impl Viewer {
      * them kept ready so that scrolling doesn't show blank pages */
     pub fn plan_pages(&mut self, renderer: &Renderer) -> Vec<PagePlacement> {
         RENDER_SCALE.store(self.render_scale().to_bits(), Ordering::Release);
-        let preloaded = if self.preload { PAGES_PRELOADED } else { 0 };
+        let preloaded = if self.preload == Preload::Ready {
+            PAGES_PRELOADED
+        } else {
+            0
+        };
         let mut plan = Vec::new();
 
         /* The index of the first rendered page */
@@ -778,12 +789,9 @@ impl Viewer {
             return plan;
         }
 
-        for i in 0..usize::min(preloaded, page_index) {
-            plan.extend(self.plan_page(page_index - 1 - i, None, renderer));
-        }
-
+        let first = page_index;
         let visible = self.calculate_display_bounds();
-        if !self.preload {
+        if self.preload == Preload::Disabled {
             let offscreen: Vec<_> = self
                 .images
                 .keys()
@@ -800,6 +808,9 @@ impl Viewer {
             page_index += 1;
         }
 
+        for i in 0..usize::min(preloaded, first) {
+            plan.extend(self.plan_page(first - 1 - i, None, renderer));
+        }
         for _ in 0..usize::min(preloaded, self.cumulative_heights.len() - page_index) {
             plan.extend(self.plan_page(page_index, None, renderer));
             page_index += 1;
@@ -817,8 +828,8 @@ impl Viewer {
 
         /* If the terminal lost an image, give the visible pages its storage instead
          * of uploading and probing the same offscreen pages again. */
-        if self.preload {
-            self.preload = false;
+        if self.preload != Preload::Disabled {
+            self.preload = Preload::Disabled;
             crate::threads::wake(crate::threads::Wake::Redraw);
         }
         if !self
@@ -839,8 +850,23 @@ impl Viewer {
         true
     }
 
+    /* The terminal may still have the image. Retry the placement once without
+     * uploading or rendering another copy. */
+    pub fn retry_unconfirmed(&mut self, page: usize) -> bool {
+        let failures = self.failures.entry(page).or_default();
+        if *failures != 0 {
+            return false;
+        }
+        *failures = 1;
+        true
+    }
+
     pub fn placement_ok(&mut self, page: usize) {
         self.failures.remove(&page);
+        if self.preload == Preload::WaitingForPage {
+            self.preload = Preload::Ready;
+            crate::threads::wake(crate::threads::Wake::Redraw);
+        }
     }
 }
 
@@ -885,7 +911,9 @@ pub fn wanted(
         (x1 - x0 >= 0.5 && y1 - y0 >= 0.5).then_some([x0, y0, x1, y1])
     });
     let pixels = |r: Region| (r[2] - r[0]) * (r[3] - r[1]) * scale * scale;
-    if pixels(whole) <= WHOLE_PIXELS {
+    if pixels(whole) <= STAND_IN_PIXELS
+        || (need.is_some() && pixels(whole) <= WHOLE_PIXELS)
+    {
         return Want {
             region: whole,
             max_pixels: WHOLE_PIXELS,

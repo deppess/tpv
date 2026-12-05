@@ -21,8 +21,9 @@ pub enum InputEvent {
  * kitty's answers to image commands (the text after `;`, such as `OK`) to the channel
  * returned */
 pub fn spawn() -> Receiver<String> {
-    let (answers, receiver) = channel::<String>();
+    let (probe, receiver) = channel::<String>();
     thread::spawn(move || {
+        let mut probe = Some(probe);
         while RUNNING.load(Ordering::Acquire) {
             let Ok(event) = read() else {
                 wake(Wake::Fatal("Lost the terminal".to_owned()));
@@ -30,9 +31,10 @@ pub fn spawn() -> Receiver<String> {
             };
             let sent = match event {
                 Event::Key(event) => wake(Wake::Input(InputEvent::Key(event))),
-                Event::ApplicationProgramCommand(command) => {
-                    answers.send(command).is_ok()
-                }
+                Event::ApplicationProgramCommand(command) => match probe.take() {
+                    Some(probe) => probe.send(command).is_ok(),
+                    None => wake(Wake::Placement(command)),
+                },
                 Event::Mouse(
                     event @ MouseEvent {
                         kind:

@@ -12,7 +12,6 @@ use crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
 };
 use crossterm::{execute, queue};
-use std::sync::mpsc::Receiver;
 
 use crate::app::*;
 use crate::drivers::commands::{ClearImages, PointerShape, SetPointerShape};
@@ -307,58 +306,119 @@ pub fn set_pointer(app: &mut App, shape: PointerShape) {
     }
 }
 
-/* Reads kitty's answer for every page placed in the last frame and sends a page again
- * when kitty no longer has it. Never waits on the terminal for good: a missing answer
- * must not freeze the viewer. */
-pub fn check_placements(
-    answers: &Receiver<String>,
-    displayed: HashMap<usize, usize>,
-    viewer: &mut Viewer,
-    app: &mut App,
-) {
-    for (page, error) in placement_results(answers, displayed) {
-        if let Some(error) = error {
-            if !viewer.render_again(page) {
-                app.message =
-                    Some(format!("the terminal rejects page {}: {}", page + 1, error));
-                crate::threads::wake(crate::threads::Wake::Redraw);
+/* Placement replies arrive alongside input. Track only images still in the
+ * current view or preload set; a slow terminal must not block scrolling. */
+#[derive(Default)]
+pub struct Placements {
+    pages: HashMap<usize, PendingPage>,
+}
+
+struct PendingPage {
+    images: Vec<usize>,
+    until: Instant,
+    error: Option<String>,
+}
+
+impl Placements {
+    pub fn track(
+        &mut self,
+        displayed: HashMap<usize, usize>,
+        shown: &[crate::image::PagePlacement],
+    ) {
+        self.pages.retain(|page, group| {
+            group
+                .images
+                .retain(|id| shown.iter().any(|p| p.image == *id && p.page == *page));
+            !group.images.is_empty()
+        });
+        let until = Instant::now() + RESPONSE_TIMEOUT;
+        for (image, page) in displayed {
+            let group = self.pages.entry(page).or_insert_with(|| PendingPage {
+                images: Vec::new(),
+                until,
+                error: None,
+            });
+            if !group.images.contains(&image) {
+                group.images.push(image);
             }
-        } else {
-            viewer.placement_ok(page);
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.pages.values().map(|group| group.until).min()
+    }
+
+    pub fn reply(&mut self, reply: &str) {
+        let Some((fields, result)) =
+            reply.strip_prefix('G').and_then(|r| r.split_once(';'))
+        else {
+            return;
+        };
+        let Some(id) = fields
+            .split(',')
+            .find_map(|f| f.strip_prefix("i=")?.parse::<usize>().ok())
+        else {
+            return;
+        };
+        for group in self.pages.values_mut() {
+            if let Some(i) = group.images.iter().position(|image| *image == id) {
+                group.images.swap_remove(i);
+                if result != "OK" {
+                    group.error = Some(result.to_owned());
+                }
+                break;
+            }
+        }
+    }
+
+    fn finished(&mut self, now: Instant) -> BTreeMap<usize, PlacementReply> {
+        let mut results = BTreeMap::new();
+        self.pages.retain(|&page, group| {
+            if !group.images.is_empty() && now < group.until {
+                return true;
+            }
+            let reply = if let Some(error) = group.error.take() {
+                PlacementReply::Rejected(error)
+            } else if group.images.is_empty() {
+                PlacementReply::Ok
+            } else {
+                PlacementReply::Missing
+            };
+            results.insert(page, reply);
+            false
+        });
+        results
+    }
+
+    pub fn check(&mut self, now: Instant, viewer: &mut Viewer, app: &mut App) {
+        for (page, reply) in self.finished(now) {
+            match reply {
+                PlacementReply::Missing if viewer.retry_unconfirmed(page) => {
+                    if let Some(shown) = &mut app.shown {
+                        shown.pages.retain(|p| p.page != page);
+                    }
+                    crate::threads::wake(crate::threads::Wake::Redraw);
+                }
+                PlacementReply::Rejected(error) if !viewer.render_again(page) => {
+                    app.message = Some(format!(
+                        "the terminal rejects page {}: {}",
+                        page + 1,
+                        error
+                    ));
+                    crate::threads::wake(crate::threads::Wake::Redraw);
+                }
+                PlacementReply::Ok => viewer.placement_ok(page),
+                _ => (),
+            }
         }
     }
 }
 
-/* Replies identify images, not pages. A late reply from another frame must not
- * trigger a retry of an unrelated page. */
-fn placement_results(
-    answers: &Receiver<String>,
-    mut displayed: HashMap<usize, usize>,
-) -> BTreeMap<usize, Option<String>> {
-    let deadline = Instant::now() + RESPONSE_TIMEOUT;
-    let mut results = BTreeMap::new();
-    while !displayed.is_empty() && Instant::now() < deadline {
-        let Ok(reply) =
-            answers.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        else {
-            break;
-        };
-        let Some((fields, result)) =
-            reply.strip_prefix('G').and_then(|r| r.split_once(';'))
-        else {
-            continue;
-        };
-        let id = fields
-            .split(',')
-            .find_map(|f| f.strip_prefix("i=")?.parse::<usize>().ok());
-        if let Some(page) = id.and_then(|id| displayed.remove(&id)) {
-            let error = results.entry(page).or_insert(None);
-            if result != "OK" {
-                *error = Some(result.to_owned());
-            }
-        }
-    }
-    results
+#[derive(Debug, PartialEq)]
+enum PlacementReply {
+    Ok,
+    Missing,
+    Rejected(String),
 }
 
 #[cfg(test)]
@@ -367,15 +427,19 @@ mod tests {
 
     #[test]
     fn late_and_reordered_image_replies_do_not_retry_another_page() {
-        let (send, receive) = std::sync::mpsc::channel();
+        let mut placements = Placements::default();
+        let placed = HashMap::from([(11, 67), (12, 68), (13, 68), (14, 69)]);
+        placements.track(placed, &[]);
         for reply in ["Gi=3;ENOENT", "Gi=13;ENOENT", "Gi=11;OK", "Gi=12;OK"] {
-            send.send(reply.into()).unwrap();
+            placements.reply(reply);
         }
-        drop(send);
-        let placed = HashMap::from([(11, 67), (12, 68), (13, 68)]);
         assert_eq!(
-            placement_results(&receive, placed),
-            BTreeMap::from([(67, None), (68, Some("ENOENT".into()))])
+            placements.finished(placements.deadline().unwrap()),
+            BTreeMap::from([
+                (67, PlacementReply::Ok),
+                (68, PlacementReply::Rejected("ENOENT".into())),
+                (69, PlacementReply::Missing)
+            ])
         );
     }
 }

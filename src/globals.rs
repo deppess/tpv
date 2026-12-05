@@ -2,8 +2,7 @@ use crate::config::Config;
 use crossterm::terminal::WindowSize;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32},
-    mpsc::Receiver,
-    Mutex, OnceLock, RwLock,
+    OnceLock, RwLock,
 };
 
 pub const HELP_MSG: &str = r#"tpv: PDF viewer for the kitty graphics protocol
@@ -83,8 +82,6 @@ hide_answers = true
 
 /* Set once at start and read from every thread */
 pub static CONFIG: OnceLock<Config> = OnceLock::new();
-/* What kitty answers to image commands: the text after `;`, such as `OK` */
-pub static RECEIVER_GR: OnceLock<Mutex<Receiver<String>>> = OnceLock::new();
 pub static TERMINAL_SIZE: OnceLock<RwLock<WindowSize>> = OnceLock::new();
 /* The scale pages are wanted at now, as f32 bits: the renderer skips requests for
  * another, which a newer zoom has replaced */
