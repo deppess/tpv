@@ -67,8 +67,8 @@ pub struct Viewer {
     revealed_pages: HashSet<usize>,
 
     pub images: HashMap<usize, Arc<RwLock<Image>>>,
-    /* What is still on screen, even if the cache has a replacement ready */
-    placed_images: Vec<Arc<RwLock<Image>>>,
+    /* Covered images waiting for their revealed replacements to be placed */
+    replaced_covers: Vec<Arc<RwLock<Image>>>,
     /* Coarse whole pages kept under a sharp part, so that past its edge the page shows
      * rather than nothing until the next part arrives */
     under: HashMap<usize, Arc<RwLock<Image>>>,
@@ -99,7 +99,7 @@ impl Viewer {
             answer_covers: HashMap::new(),
             revealed_pages: HashSet::new(),
             images: HashMap::new(),
-            placed_images: Vec::new(),
+            replaced_covers: Vec::new(),
             under: HashMap::new(),
             invalidated: HashSet::new(),
             scheduled4render: HashMap::new(),
@@ -125,7 +125,6 @@ impl Viewer {
         self.cumulative_heights = cumulative_heights.to_owned();
         self.widths = widths.to_owned();
         self.links = links.to_owned();
-        self.failures.clear();
         self.answer_covers.clear();
         for page in std::mem::take(&mut self.revealed_pages) {
             self.remove_image(page);
@@ -494,6 +493,9 @@ impl Viewer {
     }
 
     pub fn intersect_answer(&self, mouse: MouseEvent) -> Option<(usize, usize)> {
+        if self.answer_covers.is_empty() {
+            return None;
+        }
         let (page, x, y) = self.pointer_on_page(mouse)?;
         /* A cover painted into any part of the clicked pixel counts. */
         let pixel = 1.0 / self.scale;
@@ -513,7 +515,7 @@ impl Viewer {
         self.invalidate_pages(&[page]);
     }
 
-    pub fn set_covers(&mut self, page: usize, covers: Vec<(usize, Rect)>) {
+    fn set_covers(&mut self, page: usize, covers: Vec<(usize, Rect)>) {
         if covers.is_empty() {
             self.answer_covers.remove(&page);
         } else {
@@ -536,7 +538,12 @@ impl Viewer {
 
     /* Stores a rendered page, or with `None` forgets it. The oldest pages are dropped
      * while the images take more memory than allowed. */
-    pub fn handle_image(&mut self, page: usize, image: Option<Arc<RwLock<Image>>>) {
+    pub fn handle_image(
+        &mut self,
+        page: usize,
+        image: Option<Arc<RwLock<Image>>>,
+        answer_covers: Vec<(usize, Rect)>,
+    ) {
         let Some(image) = image else {
             self.remove_image(page);
             return;
@@ -545,7 +552,16 @@ impl Viewer {
          * it; a whole one arriving needs nothing under it */
         let whole = self.whole_page(page);
         let is_whole = |i: &Arc<RwLock<Image>>| covers(i.read().unwrap().region(), whole);
-        let stale = self.invalidated.remove(&page);
+        let revealed = self
+            .answer_covers
+            .get(&page)
+            .is_some_and(|old| old.len() > answer_covers.len());
+        if revealed {
+            self.replaced_covers.extend(self.images.get(&page).cloned());
+            self.replaced_covers.extend(self.under.get(&page).cloned());
+        }
+        self.set_covers(page, answer_covers);
+        let stale = self.invalidated.remove(&page) || revealed;
         let new_whole = is_whole(&image);
         if let Some(old) = self.images.remove(&page) {
             if !new_whole && !stale && is_whole(&old) {
@@ -577,6 +593,7 @@ impl Viewer {
             self.scheduled4render.remove(&page);
         }
         self.images.insert(page, image);
+        self.failures.remove(&page);
 
         /* The oldest images go first. Pages on screen or kept ready stay: dropping
          * them would only have them rendered again. */
@@ -594,16 +611,9 @@ impl Viewer {
         }
     }
 
-    /* Inside the synchronized frame, let go of the images that just came down. */
-    pub fn keep_placed_images(&mut self, pages: &[PagePlacement]) {
-        self.placed_images = pages
-            .iter()
-            .filter(|p| p.at.is_some())
-            .filter_map(|p| {
-                let images = if p.under { &self.under } else { &self.images };
-                images.get(&p.page).cloned()
-            })
-            .collect();
+    /* Drop the covered images inside the frame that places their replacements. */
+    pub fn drop_replaced_covers(&mut self) {
+        self.replaced_covers.clear();
     }
 
     fn remove_image(&mut self, page: usize) {
