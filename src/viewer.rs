@@ -33,6 +33,7 @@ pub struct DisplayRect {
 
 /* The terminal text cells that cover part of a page. */
 pub struct AnswerCover {
+    pub id: (usize, usize),
     pub number: Option<u32>,
     pub columns: Range<u16>,
     pub rows: Range<u16>,
@@ -72,8 +73,9 @@ pub struct Viewer {
     cumulative_heights: Vec<f32>,
     widths: Vec<f32>,
     links: Vec<Vec<Link>>,
-    answer_covers: HashMap<usize, Vec<(usize, Answer)>>,
-    revealed_pages: HashSet<usize>,
+    answer_covers: HashMap<usize, Arc<[Answer]>>,
+    screen_answers: Vec<AnswerCover>,
+    pub revealed: HashSet<(usize, usize)>,
 
     pub images: HashMap<usize, Arc<RwLock<Image>>>,
     /* Coarse whole pages kept under a sharp part, so that past its edge the page shows
@@ -105,7 +107,8 @@ impl Viewer {
             widths: Vec::new(),
             links: Vec::new(),
             answer_covers: HashMap::new(),
-            revealed_pages: HashSet::new(),
+            screen_answers: Vec::new(),
+            revealed: HashSet::new(),
             images: HashMap::new(),
             under: HashMap::new(),
             invalidated: HashSet::new(),
@@ -135,9 +138,8 @@ impl Viewer {
         self.links = links.to_owned();
         self.failures.clear();
         self.preload = true;
-        for page in std::mem::take(&mut self.revealed_pages) {
-            self.remove_image(page);
-        }
+        self.revealed.clear();
+        self.screen_answers.clear();
     }
 
     fn page_top(&self, page: usize) -> f32 {
@@ -505,23 +507,26 @@ impl Viewer {
         let vp = viewport();
         let col = (f64::from(mouse.column) / vp.pxpercol) as u16;
         let row = (f64::from(mouse.row) / vp.pxperrow) as u16;
-        self.visible_answer_covers().into_iter().rev().find_map(
-            |(page, answer, cover)| {
-                (cover.columns.contains(&col) && cover.rows.contains(&row))
-                    .then_some((page, answer))
-            },
-        )
+        /* Rounded cells can overlap. Folded answers are painted over open ones. */
+        let mut hits =
+            self.screen_answers.iter().rev().filter(|cover| {
+                cover.columns.contains(&col) && cover.rows.contains(&row)
+            });
+        hits.clone()
+            .find(|c| !self.revealed.contains(&c.id))
+            .or_else(|| hits.next())
+            .map(|c| c.id)
     }
 
-    pub fn visible_answer_covers(&self) -> Vec<(usize, usize, AnswerCover)> {
+    pub fn layout_answers(&mut self) {
+        self.screen_answers.clear();
         if self.answer_covers.is_empty() {
-            return Vec::new();
+            return;
         }
         let vp = viewport();
         if vp.pxpercol <= 0.0 || vp.pxperrow <= 0.0 {
-            return Vec::new();
+            return;
         }
-        let mut visible = Vec::new();
         for (page, rect) in self.calculate_display_bounds() {
             let Some(covers) = self.answer_covers.get(&page) else {
                 continue;
@@ -532,51 +537,33 @@ impl Viewer {
                 let last = (at(end).ceil() as u16).min(count);
                 (from + first)..(from + last)
             };
-            for &(index, answer) in covers {
+            for (index, answer) in covers.iter().enumerate() {
                 let r = answer.area;
                 let columns = cells(r.x0, r.x1, rect.x, vp.pxpercol, vp.col, vp.cols);
                 let rows = cells(r.y0, r.y1, rect.y, vp.pxperrow, vp.row, vp.rows);
                 if !columns.is_empty() && !rows.is_empty() {
-                    visible.push((
-                        page,
-                        index,
-                        AnswerCover {
-                            number: answer.number,
-                            columns,
-                            rows,
-                        },
-                    ));
+                    self.screen_answers.push(AnswerCover {
+                        id: (page, index),
+                        number: answer.number,
+                        columns,
+                        rows,
+                    });
                 }
             }
         }
-        visible
+    }
+
+    pub fn folded_answers(&self) -> impl Iterator<Item = &AnswerCover> {
+        self.screen_answers
+            .iter()
+            .filter(|cover| !self.revealed.contains(&cover.id))
     }
 
     pub fn first_answer(&self) -> Option<(usize, usize)> {
-        let covers = self.visible_answer_covers();
-        let (page, index, _) = covers
-            .iter()
-            .find(|(page, _, _)| *page == self.page_view)
-            .or_else(|| covers.first())?;
-        Some((*page, *index))
-    }
-
-    pub fn answer_revealed(&mut self, page: usize, answer: usize) {
-        self.revealed_pages.insert(page);
-        if let Some(covers) = self.answer_covers.get_mut(&page) {
-            covers.retain(|(index, _)| *index != answer);
-            if covers.is_empty() {
-                self.answer_covers.remove(&page);
-            }
-        }
-    }
-
-    fn set_covers(&mut self, page: usize, covers: Vec<(usize, Answer)>) {
-        if covers.is_empty() {
-            self.answer_covers.remove(&page);
-        } else {
-            self.answer_covers.insert(page, covers);
-        }
+        self.folded_answers()
+            .find(|c| c.id.0 == self.page_view)
+            .or_else(|| self.folded_answers().next())
+            .map(|c| c.id)
     }
 
     /* What a hovered link points to, for the status bar */
@@ -598,7 +585,7 @@ impl Viewer {
         &mut self,
         page: usize,
         image: Option<Arc<RwLock<Image>>>,
-        answer_covers: Vec<(usize, Answer)>,
+        answer_covers: Option<Arc<[Answer]>>,
     ) {
         let Some(image) = image else {
             self.remove_image(page);
@@ -640,7 +627,11 @@ impl Viewer {
             self.scheduled4render.remove(&page);
         }
         self.images.insert(page, image);
-        self.set_covers(page, answer_covers);
+        if let Some(covers) = answer_covers.filter(|a| !a.is_empty()) {
+            self.answer_covers.insert(page, covers);
+        } else {
+            self.answer_covers.remove(&page);
+        }
 
         /* The oldest images go first. Pages on screen or kept ready stay: dropping
          * them would only have them rendered again. */

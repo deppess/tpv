@@ -75,7 +75,9 @@ Search ignores case. It runs alongside the pages, so they keep drawing and scrol
 
 ## Hidden answers
 
-In a numbered answer key, tpv shows each entry as **1. [hidden]**, **2. [hidden]**, and so on. A clearly marked inline answer shows **Answer hidden** after the prompt. Click a label to reveal just that answer, or press `a` for the first hidden answer in view on the current page. The label and its blank area are drawn over the PDF in terminal cells, so the edges can extend slightly past the answer, especially when zoomed out. Answers stay revealed until the PDF closes or reloads. Search skips hidden answers.
+In a numbered answer key, each folded entry has a small label such as **▸ 4 · Answer**. An inline answer shows **▸ Answer** after the prompt. Click the label to read the original text; click that text to fold it again. Press `a` to open the next folded answer in view. Each answer remembers its state as you scroll, until the PDF closes or reloads. Search includes open answers and skips folded ones.
+
+The labels sit over the PDF in terminal cells. At small zoom levels their edges can extend slightly beyond the text.
 
 Set `hide_answers = false` under `[viewer]` to turn this off. Detection depends on the book's headings, bookmarks, or text, so some layouts and scanned pages may have no covers.
 

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{channel, Receiver, Sender},
@@ -40,7 +39,6 @@ pub enum RendererAction {
     Load,
     Display(Request),
     ToggleInverse,
-    RevealAnswer(usize, usize),
     Search(String),
     /* Index into the last search results, drawn in the stronger color */
     SetCurrentMatch(Option<usize>),
@@ -52,8 +50,16 @@ pub enum RendererAction {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchMatch {
     pub page: usize,
+    pub answer: Option<usize>,
     pub x: f32,
     pub y: f32,
+}
+
+impl SearchMatch {
+    pub fn visible(&self, revealed: &std::collections::HashSet<(usize, usize)>) -> bool {
+        self.answer
+            .is_none_or(|id| revealed.contains(&(self.page, id)))
+    }
 }
 
 #[derive(Clone)]
@@ -73,9 +79,8 @@ pub enum RendererResult {
     Image {
         page: usize,
         data: Option<Arc<RwLock<Image>>>,
-        covers: Vec<(usize, Answer)>,
+        covers: Option<Arc<[Answer]>>,
     },
-    AnswerRevealed(usize, usize),
     /* Matches found since the last batch, by the search `generation`, with how many
      * of the `total` pages it has searched; it's done when they're all searched */
     SearchProgress {
@@ -103,7 +108,6 @@ struct RendererInnerState<'a> {
 
     pub inverse: bool,
     answers: AnswerPages,
-    revealed: HashSet<(usize, usize)>,
 
     pub cs: Colorspace,
 }
@@ -124,7 +128,6 @@ impl<'a> RendererInnerState<'a> {
             current_hit: None,
             inverse: false,
             answers: AnswerPages::default(),
-            revealed: HashSet::new(),
             cs: Colorspace::device_rgb(),
         };
 
@@ -193,7 +196,6 @@ impl<'a> RendererInnerState<'a> {
         let (title, author) = (stored(MetadataName::Title), stored(MetadataName::Author));
 
         self.answers = AnswerPages::new(&outline);
-        self.revealed.clear();
         self.document = document;
         self.cache = cache;
         /* A search of the old version stops; the viewer searches the new one */
@@ -278,7 +280,6 @@ impl RendererInnerState<'_> {
             self.search_generation.clone(),
         );
         let hide_answers = self.config.viewer.hide_answers;
-        let revealed = self.revealed.clone();
         thread::spawn(move || {
             let is_live = || live.load(Ordering::Acquire) == generation;
             let send = |matches: Vec<SearchMatch>, searched: usize, total: usize| {
@@ -312,21 +313,19 @@ impl RendererInnerState<'_> {
                     let bounds = page.bounds().ok()?;
                     let quads = page.search(&needle, MAX_HITS_PER_PAGE).ok()?;
                     let masks = if hide_answers && !quads.is_empty() {
-                        answers.masks(index, &page, &document)
+                        answers.masks(index, &page, &document).as_ref()
                     } else {
                         &[]
                     };
                     let rects = quads
                         .iter()
                         .map(quad_bounds)
-                        .filter(|r| {
-                            !masks.iter().enumerate().any(|(i, mask)| {
-                                !revealed.contains(&(index, i))
-                                    && r.x0 < mask.area.x1
-                                    && mask.area.x0 < r.x1
-                                    && r.y0 < mask.area.y1
-                                    && mask.area.y0 < r.y1
-                            })
+                        .map(|r| {
+                            let local = r.translate(-bounds.x0, -bounds.y0);
+                            let answer = masks
+                                .iter()
+                                .position(|m| !local.intersect(&m.area).is_empty());
+                            (r, answer)
                         })
                         .collect::<Vec<_>>();
                     Some((bounds, rects))
@@ -336,9 +335,10 @@ impl RendererInnerState<'_> {
                     if !is_live() {
                         return;
                     }
-                    for rect in rects {
+                    for (rect, answer) in rects {
                         batch.push(SearchMatch {
                             page: index,
+                            answer,
                             x: rect.x0 - bounds.x0,
                             y: rect.y0 - bounds.y0,
                         });
@@ -398,40 +398,6 @@ impl RendererInnerState<'_> {
                 }
             }
         }
-    }
-
-    fn answer_covers(&mut self, index: usize) -> Vec<(usize, Answer)> {
-        if !self.config.viewer.hide_answers {
-            return Vec::new();
-        }
-        let page = &self.cache[index];
-        let Ok(bounds) = page.bounds() else {
-            return Vec::new();
-        };
-        let mut covers = Vec::new();
-        for (i, answer) in self
-            .answers
-            .masks(index, page, &self.document)
-            .iter()
-            .enumerate()
-        {
-            if self.revealed.contains(&(index, i)) {
-                continue;
-            }
-            covers.push((
-                i,
-                Answer {
-                    number: answer.number,
-                    area: mupdf::Rect {
-                        x0: answer.area.x0 - bounds.x0,
-                        y0: answer.area.y0 - bounds.y0,
-                        x1: answer.area.x1 - bounds.x0,
-                        y1: answer.area.y1 - bounds.y0,
-                    },
-                },
-            ));
-        }
-        covers
     }
 }
 
@@ -511,11 +477,6 @@ fn render_loop(
             RendererAction::ToggleInverse => {
                 state.inverse = !state.inverse;
             }
-            RendererAction::RevealAnswer(page, answer) => {
-                if state.revealed.insert((page, answer)) {
-                    wake(Wake::Rendered(RendererResult::AnswerRevealed(page, answer)));
-                }
-            }
             RendererAction::Search(needle) => {
                 state.start_search(needle);
             }
@@ -539,7 +500,7 @@ fn render_loop(
                     wake(Wake::Rendered(RendererResult::Image {
                         page,
                         data: None,
-                        covers: Vec::new(),
+                        covers: None,
                     }));
                     continue;
                 }
@@ -556,7 +517,12 @@ fn render_loop(
                     recolor_pixels(pixmap.samples_mut(), n, background, text);
                 }
                 state.highlight(page, &mut pixmap, render);
-                let covers = state.answer_covers(page);
+                let covers = state.config.viewer.hide_answers.then(|| {
+                    state
+                        .answers
+                        .masks(page, &state.cache[page], &state.document)
+                        .clone()
+                });
 
                 let Ok(image) = Image::new(
                     &pixmap,

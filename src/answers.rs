@@ -1,6 +1,7 @@
 /* Spots where a PDF explicitly gives the answers to exercises. */
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use mupdf::{text_page::TextPageFlags, Document, Page, Rect};
 
@@ -29,7 +30,7 @@ struct PageText {
 pub struct AnswerPages {
     sections: Vec<((usize, f32), (usize, f32))>,
     headings: HashMap<usize, Vec<Heading>>,
-    masks: HashMap<usize, Vec<Answer>>,
+    masks: HashMap<usize, Arc<[Answer]>>,
 }
 
 fn answer_heading(text: &str) -> bool {
@@ -88,18 +89,35 @@ impl AnswerPages {
         }
     }
 
-    pub fn masks(&mut self, index: usize, page: &Page, document: &Document) -> &[Answer] {
+    pub fn masks(
+        &mut self,
+        index: usize,
+        page: &Page,
+        document: &Document,
+    ) -> &Arc<[Answer]> {
         if !self.masks.contains_key(&index) {
-            let masks = self.find(index, page, document);
+            let masks = page
+                .bounds()
+                .map(|bounds| {
+                    let mut answers = self.find(index, page, document, bounds);
+                    for answer in &mut answers {
+                        answer.area = answer.area.translate(-bounds.x0, -bounds.y0);
+                    }
+                    answers.into()
+                })
+                .unwrap_or_default();
             self.masks.insert(index, masks);
         }
         &self.masks[&index]
     }
 
-    fn find(&mut self, index: usize, page: &Page, document: &Document) -> Vec<Answer> {
-        let Ok(bounds) = page.bounds() else {
-            return Vec::new();
-        };
+    fn find(
+        &mut self,
+        index: usize,
+        page: &Page,
+        document: &Document,
+        bounds: Rect,
+    ) -> Vec<Answer> {
         let PageText {
             headings,
             inline: mut masks,
@@ -202,9 +220,7 @@ fn add_section(
         if number.is_some() || new_paragraph {
             items.push(Answer { area, number });
         } else if let Some(item) = items.last_mut() {
-            item.area.x0 = item.area.x0.min(area.x0);
-            item.area.x1 = item.area.x1.max(area.x1);
-            item.area.y1 = item.area.y1.max(area.y1);
+            item.area = item.area.union(&area);
         }
     }
     masks.retain(|m| {

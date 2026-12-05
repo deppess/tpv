@@ -139,8 +139,8 @@ pub fn handle_key(
         }
         ConfigAction::Quit => return true,
         ConfigAction::RevealAnswer => {
-            if let Some((page, answer)) = viewer.first_answer() {
-                tell_renderer(renderer, app, RendererAction::RevealAnswer(page, answer));
+            if let Some(id) = viewer.first_answer() {
+                toggle_answer(id, viewer, renderer, app);
             }
         }
         ConfigAction::ToggleInverse => {
@@ -285,7 +285,7 @@ pub fn show_current_match(
     renderer: &Renderer,
     scroll: bool,
 ) {
-    let Some(current) = app.search.as_ref().map(|s| s.current) else {
+    let Some(current) = app.search.as_ref().map(|s| s.current_hit()) else {
         return;
     };
     tell_renderer(renderer, app, RendererAction::SetCurrentMatch(current));
@@ -351,14 +351,19 @@ pub fn handle_pointer(
             toc_click(*mouse, viewer, app);
             mouse.kind = MouseEventKind::Moved;
         }
-    } else if let Some((page, answer)) = viewer
+    } else if let Some(id) = viewer
         .intersect_answer(*mouse)
         .filter(|_| !matches!(app.mode, Mode::Help { .. }))
     {
         set_pointer(app, PointerShape::Pointer);
-        app.link = Some("Click to reveal answer".to_owned());
+        let hint = if viewer.revealed.contains(&id) {
+            "Click to fold answer"
+        } else {
+            "Click to reveal answer"
+        };
+        app.link = Some(hint.to_owned());
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            tell_renderer(renderer, app, RendererAction::RevealAnswer(page, answer));
+            toggle_answer(id, viewer, renderer, app);
         }
         if clicked {
             mouse.kind = MouseEventKind::Moved;
@@ -387,6 +392,29 @@ pub fn handle_pointer(
         set_pointer(app, PointerShape::Default);
     }
     clicked
+}
+
+fn toggle_answer(
+    id: (usize, usize),
+    viewer: &mut Viewer,
+    renderer: &Renderer,
+    app: &mut App,
+) {
+    if !viewer.revealed.remove(&id) {
+        viewer.revealed.insert(id);
+    }
+    if let Some(search) = &mut app.search {
+        let old = search.current_hit();
+        let old_page = search.current_match().map(|m| m.page);
+        search.refilter(&viewer.revealed);
+        let new = search.current_hit();
+        if old != new {
+            let new_page = search.current_match().map(|m| m.page);
+            let pages: Vec<_> = old_page.into_iter().chain(new_page).collect();
+            viewer.invalidate_pages(&pages);
+            tell_renderer(renderer, app, RendererAction::SetCurrentMatch(new));
+        }
+    }
 }
 
 /* Widens or narrows the contents panel by `step` percent of the pages' width, and

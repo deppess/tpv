@@ -72,6 +72,7 @@ pub fn draw_frame(
     for id in hide {
         graphics::terminal_graphics_hide(id)?;
     }
+    viewer.layout_answers();
     draw_answer_covers(&mut out, viewer, app.inverse).map_err(write_error)?;
     app.shown = Some(shown);
     if let Mode::Help { scroll } = app.mode {
@@ -97,45 +98,42 @@ fn draw_answer_covers(
     viewer: &Viewer,
     inverse: bool,
 ) -> io::Result<()> {
-    let covers = viewer.visible_answer_covers();
-    if covers.is_empty() {
+    let mut covers = viewer.folded_answers().peekable();
+    if covers.peek().is_none() {
         return Ok(());
     }
-    let color = |slot, fallback| {
-        let [r, g, b] = paint(slot).rgb().unwrap_or(fallback);
-        Color::Rgb { r, g, b }
-    };
-    let (paper, text) = if inverse {
+    let (paper, ink) = if inverse {
         (
-            color(Slot::PagesDarkBackground, [30, 30, 36]),
-            color(Slot::PagesDarkText, [220, 220, 224]),
+            paint(Slot::PagesDarkBackground)
+                .rgb()
+                .unwrap_or([30, 30, 36]),
+            paint(Slot::PagesDarkText).rgb().unwrap_or([220, 220, 224]),
         )
     } else {
-        (
-            Color::Rgb {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
-            Color::Black,
-        )
+        ([255, 255, 255], [57, 78, 97])
     };
-    queue!(out, SetBackgroundColor(paper), SetForegroundColor(text))?;
-    for (_, _, cover) in covers {
+    let rgb = |[r, g, b]: [u8; 3]| Color::Rgb { r, g, b };
+    let tint = std::array::from_fn(|i| {
+        ((u16::from(paper[i]) * 7 + u16::from(ink[i])) / 8) as u8
+    });
+    queue!(out, SetForegroundColor(rgb(ink)))?;
+    for cover in covers {
         let width = cover.columns.len();
         let label = match cover.number {
-            Some(number) => format!("{number}. [hidden]"),
-            None => "Answer hidden".to_owned(),
+            Some(number) => format!("▸ {number} · Answer "),
+            None => "▸ Answer ".to_owned(),
         };
         let label = ui::truncate(&label, width);
         let spaces = " ".repeat(width);
-        let mut rows = cover.rows;
+        let mut rows = cover.rows.clone();
         if let Some(first) = rows.next() {
-            let pad = " ".repeat(width - ui::columns(&label));
+            let pad = &spaces[ui::columns(&label)..];
             queue!(
                 out,
                 MoveTo(cover.columns.start, first),
+                SetBackgroundColor(rgb(tint)),
                 Print(label),
+                SetBackgroundColor(rgb(paper)),
                 Print(pad)
             )?;
         }

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use keybinds::Keybinds;
 
@@ -18,7 +20,9 @@ pub enum Mode {
 #[derive(Debug, PartialEq)]
 pub struct SearchState {
     pub needle: String,
-    pub matches: Vec<SearchMatch>,
+    hits: Vec<SearchMatch>,
+    /* Indices into the renderer's hits, excluding answers that are folded. */
+    pub matches: Vec<usize>,
     pub current: Option<usize>,
     /* Waiting for the renderer's results */
     pub pending: bool,
@@ -35,6 +39,7 @@ impl SearchState {
         Self {
             needle,
             matches: Vec::new(),
+            hits: Vec::new(),
             current: None,
             pending: true,
             follow: true,
@@ -45,33 +50,67 @@ impl SearchState {
 
     /* Takes a batch of matches from search `generation`. A newer search starts the
      * list again and an older one is ignored. `false` when the batch was ignored. */
-    pub fn add(&mut self, generation: u64, matches: Vec<SearchMatch>) -> bool {
+    pub fn add(
+        &mut self,
+        generation: u64,
+        matches: Vec<SearchMatch>,
+        revealed: &HashSet<(usize, usize)>,
+    ) -> bool {
         if generation < self.generation {
             return false;
         }
         if generation > self.generation {
             self.generation = generation;
             self.matches.clear();
+            self.hits.clear();
+            self.current = None;
         }
-        self.matches.extend(matches);
+        for hit in matches {
+            if hit.visible(revealed) {
+                self.matches.push(self.hits.len());
+            }
+            self.hits.push(hit);
+        }
         true
     }
 
     /* The search is done: picks the first match on or after `page` */
     pub fn finish(&mut self, page: usize) {
-        let matches = std::mem::take(&mut self.matches);
-        self.set_results(matches, page);
-    }
-
-    /* Takes the renderer's results and picks the first match on or after `page` */
-    pub fn set_results(&mut self, matches: Vec<SearchMatch>, page: usize) {
-        self.current = if matches.is_empty() {
+        self.current = if self.matches.is_empty() {
             None
         } else {
-            Some(matches.iter().position(|m| m.page >= page).unwrap_or(0))
+            Some(
+                self.matches
+                    .iter()
+                    .position(|&i| self.hits[i].page >= page)
+                    .unwrap_or(0),
+            )
         };
-        self.matches = matches;
         self.pending = false;
+    }
+
+    /* Keep the current hit when an answer opens or closes, or select the next
+     * visible hit if the current one was just folded. No new PDF search is needed. */
+    pub fn refilter(&mut self, revealed: &HashSet<(usize, usize)>) {
+        let old = self.current_hit();
+        self.matches.clear();
+        self.matches.extend(
+            self.hits
+                .iter()
+                .enumerate()
+                .filter_map(|(i, hit)| hit.visible(revealed).then_some(i)),
+        );
+        self.current = (!self.matches.is_empty() && (old.is_some() || !self.pending))
+            .then(|| {
+                self.matches
+                    .iter()
+                    .position(|&i| i >= old.unwrap_or(0))
+                    .unwrap_or(0)
+            });
+    }
+
+    pub fn current_hit(&self) -> Option<usize> {
+        self.current.and_then(|i| self.matches.get(i).copied())
     }
 
     /* Moves `steps` matches forward (or backward when negative), wrapping around */
@@ -83,11 +122,11 @@ impl SearchState {
         let current = self.current.unwrap_or(0) as isize;
         let next = (current + steps).rem_euclid(len) as usize;
         self.current = Some(next);
-        self.matches.get(next)
+        self.current_match()
     }
 
     pub fn current_match(&self) -> Option<&SearchMatch> {
-        self.current.and_then(|i| self.matches.get(i))
+        self.current_hit().map(|i| &self.hits[i])
     }
 
     /* `/needle 2/7` for the status bar */
@@ -331,6 +370,7 @@ mod tests {
     fn hit(page: usize) -> SearchMatch {
         SearchMatch {
             page,
+            answer: None,
             x: 0.0,
             y: 0.0,
         }
@@ -397,7 +437,8 @@ mod tests {
     fn search_starts_at_the_current_page_and_wraps() {
         let mut s = SearchState::new("term".to_owned());
         assert_eq!(s.status(), "/term …");
-        s.set_results(vec![hit(0), hit(3), hit(3), hit(9)], 2);
+        s.add(1, vec![hit(0), hit(3), hit(3), hit(9)], &HashSet::new());
+        s.finish(2);
         assert_eq!(s.current, Some(1));
         assert_eq!(s.status(), "/term 2/4");
         assert_eq!(s.step(1).unwrap().page, 3);
@@ -410,14 +451,15 @@ mod tests {
     #[test]
     fn search_past_the_last_match_starts_over() {
         let mut s = SearchState::new("x".to_owned());
-        s.set_results(vec![hit(1), hit(2)], 7);
+        s.add(1, vec![hit(1), hit(2)], &HashSet::new());
+        s.finish(7);
         assert_eq!(s.current, Some(0));
     }
 
     #[test]
     fn search_without_matches() {
         let mut s = SearchState::new("zzz".to_owned());
-        s.set_results(vec![], 0);
+        s.finish(0);
         assert_eq!(s.status(), "/zzz no match");
         assert!(s.step(1).is_none());
     }
@@ -425,16 +467,38 @@ mod tests {
     #[test]
     fn search_results_come_in_batches_from_the_newest_search() {
         let mut s = SearchState::new("x".to_owned());
-        assert!(s.add(1, vec![hit(2), hit(5)]));
+        let revealed = HashSet::new();
+        assert!(s.add(1, vec![hit(2), hit(5)], &revealed));
         s.searched = (50, 100);
         assert_eq!(s.status(), "/x 2 found, 50%");
         /* A newer search starts again; the older one's late batch is left out */
-        assert!(s.add(2, vec![hit(3)]));
-        assert!(!s.add(1, vec![hit(9)]));
-        assert!(s.add(2, vec![hit(7)]));
+        assert!(s.add(2, vec![hit(3)], &revealed));
+        assert!(!s.add(1, vec![hit(9)], &revealed));
+        assert!(s.add(2, vec![hit(7)], &revealed));
         s.finish(4);
         assert_eq!(s.matches.len(), 2);
         assert_eq!(s.status(), "/x 2/2");
+    }
+
+    #[test]
+    fn folding_an_answer_updates_search_without_losing_other_hits() {
+        let mut search = SearchState::new("needle".into());
+        let mut revealed = HashSet::new();
+        let answer = SearchMatch {
+            answer: Some(3),
+            ..hit(67)
+        };
+        search.add(1, vec![answer, hit(68)], &revealed);
+        search.finish(67);
+        assert_eq!(search.current_hit(), Some(1));
+        revealed.insert((67, 3));
+        search.refilter(&revealed);
+        assert_eq!(search.status(), "/needle 2/2");
+        assert_eq!(search.step(-1).unwrap().page, 67);
+        revealed.clear();
+        search.refilter(&revealed);
+        assert_eq!(search.current_match().unwrap().page, 68);
+        assert_eq!(search.status(), "/needle 1/1");
     }
 
     #[test]

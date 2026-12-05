@@ -333,10 +333,6 @@ pub fn handle_result(
         RendererResult::Image { page, data, covers } => {
             viewer.handle_image(page, data, covers);
         }
-        RendererResult::AnswerRevealed(page, answer) => {
-            viewer.answer_revealed(page, answer);
-            app.message = Some("Answer revealed".to_owned());
-        }
         RendererResult::SearchProgress {
             generation,
             needle,
@@ -348,7 +344,7 @@ pub fn handle_result(
                 return;
             };
             let pages: Vec<usize> = matches.iter().map(|m| m.page).collect();
-            if !search.add(generation, matches) {
+            if !search.add(generation, matches, &viewer.revealed) {
                 return;
             }
             search.searched = (searched, total);
