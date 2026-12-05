@@ -1,5 +1,6 @@
 /* Drawing one frame: pages, contents panel and the frame with its status bar */
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -68,6 +69,7 @@ pub fn draw_frame(
     for id in hide {
         graphics::terminal_graphics_hide(id)?;
     }
+    viewer.keep_placed_images(&shown.pages);
     app.shown = Some(shown);
     if let Mode::Help { scroll } = app.mode {
         ui::draw_help(&app.help, scroll).map_err(write_error)?;
@@ -258,20 +260,30 @@ pub fn check_placements(
     viewer: &mut Viewer,
     app: &mut App,
 ) {
+    let mut results = BTreeMap::new();
     for page in displayed {
         let Ok(res) = answers.recv_timeout(RESPONSE_TIMEOUT) else {
             break;
         };
         if res.contains("OK") {
+            results.entry(page).or_insert(None);
+        } else {
+            results.insert(page, Some(res));
+        }
+    }
+    /* A whole page and its sharp region can both be placed in one frame. An OK
+     * for one must not reset the retry count when the other was rejected. */
+    for (page, result) in results {
+        let Some(res) = result else {
             viewer.placement_ok(page);
             continue;
-        }
-
-        /* Place everything again next frame, once the page is sent again */
-        app.shown = None;
+        };
         if !viewer.render_again(page) {
-            app.message =
-                Some(format!("the terminal rejects page {}: {}", page + 1, res));
+            let message = format!("The terminal rejects page {}: {}", page + 1, res);
+            if app.message.as_ref() != Some(&message) {
+                app.message = Some(message);
+                crate::threads::wake(crate::threads::Wake::Redraw);
+            }
         }
     }
 }

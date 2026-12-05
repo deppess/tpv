@@ -67,6 +67,8 @@ pub struct Viewer {
     revealed_pages: HashSet<usize>,
 
     pub images: HashMap<usize, Arc<RwLock<Image>>>,
+    /* What is still on screen, even if the cache has a replacement ready */
+    placed_images: Vec<Arc<RwLock<Image>>>,
     /* Coarse whole pages kept under a sharp part, so that past its edge the page shows
      * rather than nothing until the next part arrives */
     under: HashMap<usize, Arc<RwLock<Image>>>,
@@ -97,6 +99,7 @@ impl Viewer {
             answer_covers: HashMap::new(),
             revealed_pages: HashSet::new(),
             images: HashMap::new(),
+            placed_images: Vec::new(),
             under: HashMap::new(),
             invalidated: HashSet::new(),
             scheduled4render: HashMap::new(),
@@ -122,6 +125,7 @@ impl Viewer {
         self.cumulative_heights = cumulative_heights.to_owned();
         self.widths = widths.to_owned();
         self.links = links.to_owned();
+        self.failures.clear();
         self.answer_covers.clear();
         for page in std::mem::take(&mut self.revealed_pages) {
             self.remove_image(page);
@@ -573,7 +577,6 @@ impl Viewer {
             self.scheduled4render.remove(&page);
         }
         self.images.insert(page, image);
-        self.failures.remove(&page);
 
         /* The oldest images go first. Pages on screen or kept ready stay: dropping
          * them would only have them rendered again. */
@@ -589,6 +592,18 @@ impl Viewer {
                 self.remove_image(oldest);
             }
         }
+    }
+
+    /* Inside the synchronized frame, let go of the images that just came down. */
+    pub fn keep_placed_images(&mut self, pages: &[PagePlacement]) {
+        self.placed_images = pages
+            .iter()
+            .filter(|p| p.at.is_some())
+            .filter_map(|p| {
+                let images = if p.under { &self.under } else { &self.images };
+                images.get(&p.page).cloned()
+            })
+            .collect();
     }
 
     fn remove_image(&mut self, page: usize) {
