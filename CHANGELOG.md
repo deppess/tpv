@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.1.0 - 2026-12-05
+
+### Added
+
+- Answers to practice problems are folded: numbered answer keys, answer tables, worked `Solution.` paragraphs, inline `Answer:` text and titled answer sheets each show a small label instead. Click it or press `a` to read the answer, and click again to fold it. Search skips folded answers. `hide_answers = false` under `[viewer]` turns this off.
+
+### Fixed
+
+- A terminal that rejects or doesn't answer image placements no longer makes the viewer redraw in a loop or wait on it; only the pages in view are sent again.
+
 ## 4.0.0 - 2026-11-26
 
 kpv is now tpv: the command, `~/.config/tpv` and `~/.local/state/tpv`. To keep a config and remembered positions, move `~/.config/kpv` and `~/.local/state/kpv` to the new names; a yazi opener needs `kpv` changed to `tpv`.

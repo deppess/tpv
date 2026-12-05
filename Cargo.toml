@@ -1,6 +1,6 @@
 [package]
 name = "tpv"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2021"
 description = "A PDF viewer for terminals with the kitty graphics protocol"
 license = "PolyForm-Strict-1.0.0"
