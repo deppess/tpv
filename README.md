@@ -36,6 +36,7 @@ From left to right it shows the mode (or the `:` / `/` prompt), the page and the
 | `+` / `-` | Zoom in / out |
 | `=` / `z` | Fit the page width (100%) / fit the whole page |
 | `C` | Center the page |
+| `a` | Reveal the next hidden answer on this page |
 | `Ctrl-r` | Dark pages: paper and text in the theme's `pages.dark_background` and `pages.dark_text`, colors keeping their hue |
 | `?` | Every key from your config, grouped, with the keys of the contents panel and the `:` commands; `j`/`k`, `d`/`u`, `g`/`G` and the mouse wheel scroll, `q` closes |
 | `q`, `:q` | Quit |
@@ -71,6 +72,12 @@ The mouse wheel scrolls the panel. Clicking an entry goes there, and clicking it
 ## Search
 
 Search ignores case. It runs alongside the pages, so they keep drawing and scrolling while it does: the status bar counts the matches found so far, the matches are highlighted as they turn up, and once it's done it goes to the first match from where you are. All matches are highlighted in yellow, the current one in orange, and the search runs again when the file reloads.
+
+## Hidden answers
+
+tpv covers clearly marked answer keys and answers to exercises when it can find their boundaries. Problems and worked examples stay visible. Click a cover to reveal it, or press `a` to reveal the next cover on the current page. Answers stay revealed until the PDF closes or reloads. Search skips covered text.
+
+Set `hide_answers = false` under `[viewer]` to turn this off. Detection depends on the book's headings, bookmarks, or text, so some layouts and scanned pages may have no covers.
 
 ## Configuration
 

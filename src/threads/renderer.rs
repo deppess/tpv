@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{channel, Receiver, Sender},
@@ -14,6 +15,7 @@ use mupdf::{
 
 use crate::image::clear_border;
 use crate::{
+    answers::AnswerPages,
     config::Config,
     globals::{CONFIG, RENDER_SCALE, RUNNING},
     image::{recolor_pixels, Image, Region},
@@ -38,6 +40,7 @@ pub enum RendererAction {
     Load,
     Display(Request),
     ToggleInverse,
+    RevealAnswer(usize, usize),
     Search(String),
     /* Index into the last search results, drawn in the stronger color */
     SetCurrentMatch(Option<usize>),
@@ -70,7 +73,9 @@ pub enum RendererResult {
     Image {
         page: usize,
         data: Option<Arc<RwLock<Image>>>,
+        covers: Vec<(usize, mupdf::Rect)>,
     },
+    AnswerRevealed(usize),
     /* Matches found since the last batch, by the search `generation`, with how many
      * of the `total` pages it has searched; it's done when they're all searched */
     SearchProgress {
@@ -97,6 +102,8 @@ struct RendererInnerState<'a> {
     pub current_hit: Option<usize>,
 
     pub inverse: bool,
+    answers: AnswerPages,
+    revealed: HashSet<(usize, usize)>,
 
     pub cs: Colorspace,
 }
@@ -116,6 +123,8 @@ impl<'a> RendererInnerState<'a> {
             search_generation: Arc::new(AtomicU64::new(0)),
             current_hit: None,
             inverse: false,
+            answers: AnswerPages::default(),
+            revealed: HashSet::new(),
             cs: Colorspace::device_rgb(),
         };
 
@@ -183,6 +192,8 @@ impl<'a> RendererInnerState<'a> {
         };
         let (title, author) = (stored(MetadataName::Title), stored(MetadataName::Author));
 
+        self.answers = AnswerPages::new(&outline);
+        self.revealed.clear();
         self.document = document;
         self.cache = cache;
         /* A search of the old version stops; the viewer searches the new one */
@@ -266,6 +277,8 @@ impl RendererInnerState<'_> {
             self.hits.clone(),
             self.search_generation.clone(),
         );
+        let hide_answers = self.config.viewer.hide_answers;
+        let revealed = self.revealed.clone();
         thread::spawn(move || {
             let is_live = || live.load(Ordering::Acquire) == generation;
             let send = |matches: Vec<SearchMatch>, searched: usize, total: usize| {
@@ -283,13 +296,40 @@ impl RendererInnerState<'_> {
                 return;
             };
             let total = document.page_count().unwrap_or(0).max(0) as usize;
+            let mut answers = if hide_answers {
+                let outline = document
+                    .outlines()
+                    .map(|o| outline::flatten(&o))
+                    .unwrap_or_default();
+                AnswerPages::new(&outline)
+            } else {
+                AnswerPages::default()
+            };
             let mut batch = Vec::new();
             let mut sent = Instant::now();
             for index in 0..total {
                 let found = document.load_page(index as i32).ok().and_then(|page| {
                     let bounds = page.bounds().ok()?;
                     let quads = page.search(&needle, MAX_HITS_PER_PAGE).ok()?;
-                    Some((bounds, quads.iter().map(quad_bounds).collect::<Vec<_>>()))
+                    let masks = if hide_answers && !quads.is_empty() {
+                        answers.masks(index, &page, &document)
+                    } else {
+                        &[]
+                    };
+                    let rects = quads
+                        .iter()
+                        .map(quad_bounds)
+                        .filter(|r| {
+                            !masks.iter().enumerate().any(|(i, mask)| {
+                                !revealed.contains(&(index, i))
+                                    && r.x0 < mask.x1
+                                    && mask.x0 < r.x1
+                                    && r.y0 < mask.y1
+                                    && mask.y0 < r.y1
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    Some((bounds, rects))
                 });
                 if let Some((bounds, rects)) = found {
                     let mut shared = hits.lock().unwrap();
@@ -358,6 +398,67 @@ impl RendererInnerState<'_> {
                 }
             }
         }
+    }
+
+    fn cover_answers(
+        &mut self,
+        index: usize,
+        pixmap: &mut Pixmap,
+        scale: f32,
+    ) -> Vec<(usize, mupdf::Rect)> {
+        if !self.config.viewer.hide_answers {
+            return Vec::new();
+        }
+        let page = &self.cache[index];
+        let Ok(bounds) = page.bounds() else {
+            return Vec::new();
+        };
+        let color = if self.inverse {
+            page_color(Slot::PagesDarkText, [220, 220, 224], 255).0
+        } else {
+            [52, 54, 62]
+        };
+        let (origin_x, origin_y) = (pixmap.x(), pixmap.y());
+        let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
+        let n = pixmap.n() as usize;
+        let pad = padding() as i32;
+        let mut covers = Vec::new();
+        for (i, rect) in self
+            .answers
+            .masks(index, page, &self.document)
+            .iter()
+            .enumerate()
+        {
+            if self.revealed.contains(&(index, i)) {
+                continue;
+            }
+            let x0 =
+                ((rect.x0 * scale).floor() as i32 - origin_x).clamp(pad, width - pad);
+            let x1 = ((rect.x1 * scale).ceil() as i32 - origin_x).clamp(pad, width - pad);
+            let y0 =
+                ((rect.y0 * scale).floor() as i32 - origin_y).clamp(pad, height - pad);
+            let y1 =
+                ((rect.y1 * scale).ceil() as i32 - origin_y).clamp(pad, height - pad);
+            let samples = pixmap.samples_mut();
+            for y in y0..y1 {
+                let start = (y * width + x0) as usize * n;
+                let end = (y * width + x1) as usize * n;
+                for pixel in samples[start..end].chunks_exact_mut(n) {
+                    pixel[..3].copy_from_slice(&color);
+                    pixel[3] = 255;
+                }
+            }
+            covers.push((
+                i,
+                mupdf::Rect {
+                    x0: rect.x0 - bounds.x0,
+                    y0: rect.y0 - bounds.y0,
+                    x1: rect.x1 - bounds.x0,
+                    y1: rect.y1 - bounds.y0,
+                },
+            ));
+        }
+        covers
     }
 }
 
@@ -437,6 +538,11 @@ fn render_loop(
             RendererAction::ToggleInverse => {
                 state.inverse = !state.inverse;
             }
+            RendererAction::RevealAnswer(page, answer) => {
+                if state.revealed.insert((page, answer)) {
+                    wake(Wake::Rendered(RendererResult::AnswerRevealed(page)));
+                }
+            }
             RendererAction::Search(needle) => {
                 state.start_search(needle);
             }
@@ -457,7 +563,11 @@ fn render_loop(
                 }
                 if state.cache.get(page).is_none() {
                     /* A page the new version doesn't have is forgotten */
-                    wake(Wake::Rendered(RendererResult::Image { page, data: None }));
+                    wake(Wake::Rendered(RendererResult::Image {
+                        page,
+                        data: None,
+                        covers: Vec::new(),
+                    }));
                     continue;
                 }
 
@@ -473,6 +583,7 @@ fn render_loop(
                     recolor_pixels(pixmap.samples_mut(), n, background, text);
                 }
                 state.highlight(page, &mut pixmap, render);
+                let covers = state.cover_answers(page, &mut pixmap, render);
 
                 let Ok(image) = Image::new(
                     &pixmap,
@@ -486,6 +597,7 @@ fn render_loop(
                 wake(Wake::Rendered(RendererResult::Image {
                     page,
                     data: Some(Arc::new(RwLock::new(image))),
+                    covers,
                 }));
             }
         };

@@ -4,7 +4,7 @@ use std::{
 };
 
 use crossterm::event::MouseEvent;
-use mupdf::{link::LinkDestination, DestinationKind, Link};
+use mupdf::{link::LinkDestination, DestinationKind, Link, Rect};
 
 use crate::{
     globals::{CONFIG, RENDER_SCALE},
@@ -63,6 +63,8 @@ pub struct Viewer {
     cumulative_heights: Vec<f32>,
     widths: Vec<f32>,
     links: Vec<Vec<Link>>,
+    answer_covers: HashMap<usize, Vec<(usize, Rect)>>,
+    revealed_pages: HashSet<usize>,
 
     pub images: HashMap<usize, Arc<RwLock<Image>>>,
     /* Coarse whole pages kept under a sharp part, so that past its edge the page shows
@@ -92,6 +94,8 @@ impl Viewer {
             cumulative_heights: Vec::new(),
             widths: Vec::new(),
             links: Vec::new(),
+            answer_covers: HashMap::new(),
+            revealed_pages: HashSet::new(),
             images: HashMap::new(),
             under: HashMap::new(),
             invalidated: HashSet::new(),
@@ -118,6 +122,10 @@ impl Viewer {
         self.cumulative_heights = cumulative_heights.to_owned();
         self.widths = widths.to_owned();
         self.links = links.to_owned();
+        self.answer_covers.clear();
+        for page in std::mem::take(&mut self.revealed_pages) {
+            self.remove_image(page);
+        }
     }
 
     fn page_top(&self, page: usize) -> f32 {
@@ -451,7 +459,7 @@ impl Viewer {
     }
 
     /* ================================ Miscellaneous ================================ */
-    pub fn intersect_link(&self, mouse: MouseEvent) -> Option<Link> {
+    fn pointer_on_page(&self, mouse: MouseEvent) -> Option<(usize, f32, f32)> {
         let vp = viewport();
         let mouse = (
             mouse.column as i32 - vp.x() as i32,
@@ -462,10 +470,15 @@ impl Viewer {
             .into_iter()
             .find(|(_, rect)| rect.contains(mouse))?;
 
-        let (x, y) = (
+        Some((
+            page,
             (mouse.0 - rect.x) as f32 / self.scale,
             (mouse.1 - rect.y) as f32 / self.scale,
-        );
+        ))
+    }
+
+    pub fn intersect_link(&self, mouse: MouseEvent) -> Option<Link> {
+        let (page, x, y) = self.pointer_on_page(mouse)?;
         self.links
             .get(page)?
             .iter()
@@ -474,6 +487,34 @@ impl Viewer {
                 (b.x0..=b.x1).contains(&x) && (b.y0..=b.y1).contains(&y)
             })
             .cloned()
+    }
+
+    pub fn intersect_answer(&self, mouse: MouseEvent) -> Option<(usize, usize)> {
+        let (page, x, y) = self.pointer_on_page(mouse)?;
+        /* A cover painted into any part of the clicked pixel counts. */
+        let pixel = 1.0 / self.scale;
+        self.answer_covers.get(&page)?.iter().find_map(|(i, r)| {
+            (x < r.x1 && r.x0 < x + pixel && y < r.y1 && r.y0 < y + pixel)
+                .then_some((page, *i))
+        })
+    }
+
+    pub fn first_answer(&self) -> Option<(usize, usize)> {
+        let (answer, _) = self.answer_covers.get(&self.page_view)?.first()?;
+        Some((self.page_view, *answer))
+    }
+
+    pub fn answer_revealed(&mut self, page: usize) {
+        self.revealed_pages.insert(page);
+        self.invalidate_pages(&[page]);
+    }
+
+    pub fn set_covers(&mut self, page: usize, covers: Vec<(usize, Rect)>) {
+        if covers.is_empty() {
+            self.answer_covers.remove(&page);
+        } else {
+            self.answer_covers.insert(page, covers);
+        }
     }
 
     /* What a hovered link points to, for the status bar */
@@ -551,6 +592,7 @@ impl Viewer {
     }
 
     fn remove_image(&mut self, page: usize) {
+        self.answer_covers.remove(&page);
         self.last_rendered.retain(|p| *p != page);
         for old in [self.images.remove(&page), self.under.remove(&page)]
             .into_iter()

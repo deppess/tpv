@@ -234,6 +234,7 @@ const GROUPS: [Group; 7] = [
             ConfigAction::FitPage,
             ConfigAction::CenterViewer,
             ConfigAction::ToggleInverse,
+            ConfigAction::RevealAnswer,
         ],
         &[],
     ),

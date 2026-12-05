@@ -1,3 +1,4 @@
+mod answers;
 mod app;
 mod config;
 mod drivers;
@@ -234,7 +235,12 @@ fn main() {
                 Wake::Mouse(mouse) => {
                     current_mouse = mouse;
                     /* Each click counts, even with more of the mouse behind it */
-                    clicked |= handle_pointer(&mut current_mouse, &mut viewer, &mut app);
+                    clicked |= handle_pointer(
+                        &mut current_mouse,
+                        &mut viewer,
+                        &renderer,
+                        &mut app,
+                    );
                 }
                 Wake::Resize => resized = true,
                 Wake::Stop => break 'main,
@@ -278,7 +284,7 @@ fn main() {
         }
 
         schedule_save(&mut app, &viewer);
-        clicked |= handle_pointer(&mut current_mouse, &mut viewer, &mut app);
+        clicked |= handle_pointer(&mut current_mouse, &mut viewer, &renderer, &mut app);
 
         /* The mouse moves all the time. Unless it clicked or changed the link hint, the
          * screen stays as it is, and redrawing would make kitty place every page again. */

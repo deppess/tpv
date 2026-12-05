@@ -23,10 +23,12 @@ pub struct ConfigViewer {
     pub invert_wheel: bool,
     pub link_hints: bool,
     pub remember_position: bool,
+    pub hide_answers: bool,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConfigAction {
+    RevealAnswer,
     ToggleInverse,
     CenterViewer,
     MoveUp,
@@ -57,7 +59,8 @@ impl ConfigAction {
     /* Every action, for the tests that check each one has a key and a place in the
      * key list */
     #[cfg(test)]
-    pub const ALL: [ConfigAction; 24] = [
+    pub const ALL: [ConfigAction; 25] = [
+        ConfigAction::RevealAnswer,
         ConfigAction::MoveDown,
         ConfigAction::MoveUp,
         ConfigAction::MoveLeft,
@@ -86,6 +89,7 @@ impl ConfigAction {
 
     pub fn describe(self) -> &'static str {
         match self {
+            ConfigAction::RevealAnswer => "Reveal the next hidden answer on this page",
             ConfigAction::MoveDown => "Scroll down",
             ConfigAction::MoveUp => "Scroll up",
             ConfigAction::MoveLeft => "Scroll left",

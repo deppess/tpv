@@ -1,6 +1,6 @@
 /* What keys, the mouse wheel and `:` commands do */
 
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use keybinds::{KeyInput, Keybinds};
 
 use crate::app::*;
@@ -138,6 +138,11 @@ pub fn handle_key(
             let _ = viewer.jump(page);
         }
         ConfigAction::Quit => return true,
+        ConfigAction::RevealAnswer => {
+            if let Some((page, answer)) = viewer.first_answer() {
+                tell_renderer(renderer, app, RendererAction::RevealAnswer(page, answer));
+            }
+        }
         ConfigAction::ToggleInverse => {
             if !throttle(&mut app.inverse_toggled) {
                 return false;
@@ -332,6 +337,7 @@ pub fn toc_click(mouse: MouseEvent, viewer: &mut Viewer, app: &mut App) {
 pub fn handle_pointer(
     mouse: &mut MouseEvent,
     viewer: &mut Viewer,
+    renderer: &Renderer,
     app: &mut App,
 ) -> bool {
     let clicked = matches!(mouse.kind, MouseEventKind::Down(_));
@@ -342,6 +348,18 @@ pub fn handle_pointer(
         set_pointer(app, PointerShape::Default);
         if clicked {
             toc_click(*mouse, viewer, app);
+            mouse.kind = MouseEventKind::Moved;
+        }
+    } else if let Some((page, answer)) = viewer
+        .intersect_answer(*mouse)
+        .filter(|_| !matches!(app.mode, Mode::Help { .. }))
+    {
+        set_pointer(app, PointerShape::Pointer);
+        app.link = Some("Click to reveal answer".to_owned());
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            tell_renderer(renderer, app, RendererAction::RevealAnswer(page, answer));
+        }
+        if clicked {
             mouse.kind = MouseEventKind::Moved;
         }
     } else if let Some(link) = viewer.intersect_link(*mouse) {

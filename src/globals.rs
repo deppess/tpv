@@ -37,10 +37,13 @@ invert_wheel = false
 link_hints = true
 # Open every file where you left it
 remember_position = true
+# Cover clearly marked answers to practice problems
+hide_answers = true
 
 # Keys, as "key" = "Action", added to the defaults; "key" = "" unbinds a default.
 # The actions are listed in the README.
 [bindings]
+"a" = "RevealAnswer"
 "Ctrl+r" = "ToggleInverse"
 "C" = "CenterViewer"
 "h" = "MoveLeft"

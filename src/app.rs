@@ -329,7 +329,20 @@ pub fn handle_result(
                 tell_renderer(renderer, app, action);
             }
         }
-        RendererResult::Image { page, data } => viewer.handle_image(page, data),
+        RendererResult::Image { page, data, covers } => {
+            viewer.handle_image(page, data);
+            viewer.set_covers(page, covers);
+        }
+        RendererResult::AnswerRevealed(page) => {
+            viewer.answer_revealed(page);
+            app.message = Some("Answer revealed".to_owned());
+            if let Some(search) = &app.search {
+                let mut next = SearchState::new(search.needle.clone());
+                next.follow = false;
+                tell_renderer(renderer, app, RendererAction::Search(next.needle.clone()));
+                app.search = Some(next);
+            }
+        }
         RendererResult::SearchProgress {
             generation,
             needle,
