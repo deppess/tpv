@@ -1,7 +1,8 @@
 /* Drawing one frame: pages, contents panel and the frame with its status bar */
 
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::MoveTo;
 use crossterm::style::{
@@ -38,7 +39,7 @@ pub fn draw_frame(
     viewer: &mut Viewer,
     renderer: &Renderer,
     app: &mut App,
-) -> Result<Vec<usize>, String> {
+) -> Result<HashMap<usize, usize>, String> {
     let shown = Shown {
         pages: viewer.plan_pages(renderer),
         tints: tints(app),
@@ -60,10 +61,10 @@ pub fn draw_frame(
      * yet, i.e. pages uploaded since the last frame, so they could never be shown */
     queue!(out, MoveTo(0, 0), Clear(ClearType::FromCursorDown)).map_err(write_error)?;
 
-    let mut displayed = Vec::new();
+    let mut displayed = HashMap::new();
     for page in &pages {
         page.place()?;
-        displayed.push(page.page);
+        displayed.insert(page.image, page.page);
     }
     for t in &tints {
         graphics::terminal_graphics_place_tint(t.id, t.z, t.col, t.row, t.cols, t.rows)?;
@@ -122,7 +123,11 @@ fn draw_answer_covers(
     queue!(out, SetBackgroundColor(paper), SetForegroundColor(text))?;
     for (_, _, cover) in covers {
         let width = cover.columns.len();
-        let label = ui::truncate("Answer hidden", width);
+        let label = match cover.number {
+            Some(number) => format!("{number}. [hidden]"),
+            None => "Answer hidden".to_owned(),
+        };
+        let label = ui::truncate(&label, width);
         let spaces = " ".repeat(width);
         let mut rows = cover.rows;
         if let Some(first) = rows.next() {
@@ -309,24 +314,70 @@ pub fn set_pointer(app: &mut App, shape: PointerShape) {
  * must not freeze the viewer. */
 pub fn check_placements(
     answers: &Receiver<String>,
-    displayed: Vec<usize>,
+    displayed: HashMap<usize, usize>,
     viewer: &mut Viewer,
     app: &mut App,
 ) {
-    for page in displayed {
-        let Ok(res) = answers.recv_timeout(RESPONSE_TIMEOUT) else {
+    for (page, error) in placement_results(answers, displayed) {
+        if let Some(error) = error {
+            if !viewer.render_again(page) {
+                app.message =
+                    Some(format!("the terminal rejects page {}: {}", page + 1, error));
+                crate::threads::wake(crate::threads::Wake::Redraw);
+            }
+        } else {
+            viewer.placement_ok(page);
+        }
+    }
+}
+
+/* Replies identify images, not pages. A late reply from another frame must not
+ * trigger a retry of an unrelated page. */
+fn placement_results(
+    answers: &Receiver<String>,
+    mut displayed: HashMap<usize, usize>,
+) -> BTreeMap<usize, Option<String>> {
+    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let mut results = BTreeMap::new();
+    while !displayed.is_empty() && Instant::now() < deadline {
+        let Ok(reply) =
+            answers.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        else {
             break;
         };
-        if res.contains("OK") {
-            viewer.placement_ok(page);
+        let Some((fields, result)) =
+            reply.strip_prefix('G').and_then(|r| r.split_once(';'))
+        else {
             continue;
+        };
+        let id = fields
+            .split(',')
+            .find_map(|f| f.strip_prefix("i=")?.parse::<usize>().ok());
+        if let Some(page) = id.and_then(|id| displayed.remove(&id)) {
+            let error = results.entry(page).or_insert(None);
+            if result != "OK" {
+                *error = Some(result.to_owned());
+            }
         }
+    }
+    results
+}
 
-        /* Place everything again next frame, once the page is sent again */
-        app.shown = None;
-        if !viewer.render_again(page) {
-            app.message =
-                Some(format!("the terminal rejects page {}: {}", page + 1, res));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_and_reordered_image_replies_do_not_retry_another_page() {
+        let (send, receive) = std::sync::mpsc::channel();
+        for reply in ["Gi=3;ENOENT", "Gi=13;ENOENT", "Gi=11;OK", "Gi=12;OK"] {
+            send.send(reply.into()).unwrap();
         }
+        drop(send);
+        let placed = HashMap::from([(11, 67), (12, 68), (13, 68)]);
+        assert_eq!(
+            placement_results(&receive, placed),
+            BTreeMap::from([(67, None), (68, Some("ENOENT".into()))])
+        );
     }
 }

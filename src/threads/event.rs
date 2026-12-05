@@ -31,8 +31,7 @@ pub fn spawn() -> Receiver<String> {
             let sent = match event {
                 Event::Key(event) => wake(Wake::Input(InputEvent::Key(event))),
                 Event::ApplicationProgramCommand(command) => {
-                    let answer = command.split_once(';').map_or("", |(_, a)| a);
-                    answers.send(answer.to_owned()).is_ok()
+                    answers.send(command).is_ok()
                 }
                 Event::Mouse(
                     event @ MouseEvent {

@@ -5,9 +5,10 @@ use std::{
 };
 
 use crossterm::event::MouseEvent;
-use mupdf::{link::LinkDestination, DestinationKind, Link, Rect};
+use mupdf::{link::LinkDestination, DestinationKind, Link};
 
 use crate::{
+    answers::Answer,
     globals::{CONFIG, RENDER_SCALE},
     image::{covers, Image, PagePlacement, Region},
     threads::renderer::*,
@@ -32,6 +33,7 @@ pub struct DisplayRect {
 
 /* The terminal text cells that cover part of a page. */
 pub struct AnswerCover {
+    pub number: Option<u32>,
     pub columns: Range<u16>,
     pub rows: Range<u16>,
 }
@@ -70,7 +72,7 @@ pub struct Viewer {
     cumulative_heights: Vec<f32>,
     widths: Vec<f32>,
     links: Vec<Vec<Link>>,
-    answer_covers: HashMap<usize, Vec<(usize, Rect)>>,
+    answer_covers: HashMap<usize, Vec<(usize, Answer)>>,
     revealed_pages: HashSet<usize>,
 
     pub images: HashMap<usize, Arc<RwLock<Image>>>,
@@ -87,6 +89,7 @@ pub struct Viewer {
     last_rendered: VecDeque<usize>,
     /* Failed placements in a row, per page */
     failures: HashMap<usize, usize>,
+    preload: bool,
 }
 
 impl Viewer {
@@ -111,6 +114,7 @@ impl Viewer {
             memory_used: 0,
             last_rendered: VecDeque::new(),
             failures: HashMap::new(),
+            preload: true,
         }
     }
 
@@ -129,6 +133,8 @@ impl Viewer {
         self.cumulative_heights = cumulative_heights.to_owned();
         self.widths = widths.to_owned();
         self.links = links.to_owned();
+        self.failures.clear();
+        self.preload = true;
         for page in std::mem::take(&mut self.revealed_pages) {
             self.remove_image(page);
         }
@@ -526,11 +532,20 @@ impl Viewer {
                 let last = (at(end).ceil() as u16).min(count);
                 (from + first)..(from + last)
             };
-            for &(answer, r) in covers {
+            for &(index, answer) in covers {
+                let r = answer.area;
                 let columns = cells(r.x0, r.x1, rect.x, vp.pxpercol, vp.col, vp.cols);
                 let rows = cells(r.y0, r.y1, rect.y, vp.pxperrow, vp.row, vp.rows);
                 if !columns.is_empty() && !rows.is_empty() {
-                    visible.push((page, answer, AnswerCover { columns, rows }));
+                    visible.push((
+                        page,
+                        index,
+                        AnswerCover {
+                            number: answer.number,
+                            columns,
+                            rows,
+                        },
+                    ));
                 }
             }
         }
@@ -538,8 +553,12 @@ impl Viewer {
     }
 
     pub fn first_answer(&self) -> Option<(usize, usize)> {
-        let (answer, _) = self.answer_covers.get(&self.page_view)?.first()?;
-        Some((self.page_view, *answer))
+        let covers = self.visible_answer_covers();
+        let (page, index, _) = covers
+            .iter()
+            .find(|(page, _, _)| *page == self.page_view)
+            .or_else(|| covers.first())?;
+        Some((*page, *index))
     }
 
     pub fn answer_revealed(&mut self, page: usize, answer: usize) {
@@ -552,7 +571,7 @@ impl Viewer {
         }
     }
 
-    fn set_covers(&mut self, page: usize, covers: Vec<(usize, Rect)>) {
+    fn set_covers(&mut self, page: usize, covers: Vec<(usize, Answer)>) {
         if covers.is_empty() {
             self.answer_covers.remove(&page);
         } else {
@@ -579,7 +598,7 @@ impl Viewer {
         &mut self,
         page: usize,
         image: Option<Arc<RwLock<Image>>>,
-        answer_covers: Vec<(usize, Rect)>,
+        answer_covers: Vec<(usize, Answer)>,
     ) {
         let Some(image) = image else {
             self.remove_image(page);
@@ -622,7 +641,6 @@ impl Viewer {
         }
         self.images.insert(page, image);
         self.set_covers(page, answer_covers);
-        self.failures.remove(&page);
 
         /* The oldest images go first. Pages on screen or kept ready stay: dropping
          * them would only have them rendered again. */
@@ -760,7 +778,7 @@ impl Viewer {
      * them kept ready so that scrolling doesn't show blank pages */
     pub fn plan_pages(&mut self, renderer: &Renderer) -> Vec<PagePlacement> {
         RENDER_SCALE.store(self.render_scale().to_bits(), Ordering::Release);
-        let preloaded = PAGES_PRELOADED;
+        let preloaded = if self.preload { PAGES_PRELOADED } else { 0 };
         let mut plan = Vec::new();
 
         /* The index of the first rendered page */
@@ -773,7 +791,20 @@ impl Viewer {
             plan.extend(self.plan_page(page_index - 1 - i, None, renderer));
         }
 
-        for (page, rect) in self.calculate_display_bounds() {
+        let visible = self.calculate_display_bounds();
+        if !self.preload {
+            let offscreen: Vec<_> = self
+                .images
+                .keys()
+                .copied()
+                .filter(|p| !visible.iter().any(|(page, _)| page == p))
+                .collect();
+            for p in offscreen {
+                self.remove_image(p);
+                self.failures.remove(&p);
+            }
+        }
+        for (page, rect) in visible {
             plan.extend(self.plan_page(page, Some(rect), renderer));
             page_index += 1;
         }
@@ -793,15 +824,26 @@ impl Viewer {
     pub fn render_again(&mut self, page: usize) -> bool {
         const MAX_RETRIES: usize = 3;
 
+        /* If the terminal lost an image, give the visible pages its storage instead
+         * of uploading and probing the same offscreen pages again. */
+        if self.preload {
+            self.preload = false;
+            crate::threads::wake(crate::threads::Wake::Redraw);
+        }
+        if !self
+            .calculate_display_bounds()
+            .iter()
+            .any(|(p, _)| *p == page)
+        {
+            return true;
+        }
         let failures = self.failures.entry(page).or_insert(0);
         *failures += 1;
         if *failures > MAX_RETRIES {
             return false;
         }
-        let failures = *failures;
         self.remove_image(page);
         self.scheduled4render.remove(&page);
-        self.failures.insert(page, failures);
         crate::threads::wake(crate::threads::Wake::Redraw);
         true
     }

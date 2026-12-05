@@ -12,11 +12,24 @@ struct Heading {
     answers: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Answer {
+    pub area: Rect,
+    pub number: Option<u32>,
+}
+
+#[derive(Default)]
+struct PageText {
+    headings: Vec<Heading>,
+    inline: Vec<Answer>,
+    lines: Vec<(Rect, Option<u32>)>,
+}
+
 #[derive(Default)]
 pub struct AnswerPages {
     sections: Vec<((usize, f32), (usize, f32))>,
     headings: HashMap<usize, Vec<Heading>>,
-    masks: HashMap<usize, Vec<Rect>>,
+    masks: HashMap<usize, Vec<Answer>>,
 }
 
 fn answer_heading(text: &str) -> bool {
@@ -75,7 +88,7 @@ impl AnswerPages {
         }
     }
 
-    pub fn masks(&mut self, index: usize, page: &Page, document: &Document) -> &[Rect] {
+    pub fn masks(&mut self, index: usize, page: &Page, document: &Document) -> &[Answer] {
         if !self.masks.contains_key(&index) {
             let masks = self.find(index, page, document);
             self.masks.insert(index, masks);
@@ -83,11 +96,15 @@ impl AnswerPages {
         &self.masks[&index]
     }
 
-    fn find(&mut self, index: usize, page: &Page, document: &Document) -> Vec<Rect> {
+    fn find(&mut self, index: usize, page: &Page, document: &Document) -> Vec<Answer> {
         let Ok(bounds) = page.bounds() else {
             return Vec::new();
         };
-        let (headings, mut masks, numbered, body) = read_page(page, bounds);
+        let PageText {
+            headings,
+            inline: mut masks,
+            lines,
+        } = read_page(page, bounds);
         self.headings.insert(index, headings.clone());
 
         if let Some((start, end)) = self.sections.iter().find(|(start, end)| {
@@ -106,14 +123,16 @@ impl AnswerPages {
             } else {
                 bounds.y1
             };
-            add_section(&mut masks, body.unwrap_or(bounds), top, bottom);
+            add_section(&mut masks, &lines, top, bottom);
             return masks;
         }
 
         /* Some books have no bookmarks. Look a few pages either way for a pair
          * of printed headings; the first numbered line also identifies a continuation. */
         const NEARBY: usize = 3;
-        if numbered || headings.iter().any(|h| h.answers) {
+        if lines.first().is_some_and(|(_, n)| n.is_some())
+            || headings.iter().any(|h| h.answers)
+        {
             let start = headings
                 .iter()
                 .find(|h| h.answers)
@@ -142,7 +161,7 @@ impl AnswerPages {
                             } else {
                                 bounds.y1
                             };
-                            add_section(&mut masks, body.unwrap_or(bounds), top, bottom);
+                            add_section(&mut masks, &lines, top, bottom);
                         }
                         break;
                     }
@@ -157,28 +176,51 @@ impl AnswerPages {
             document
                 .load_page(index as i32)
                 .ok()
-                .and_then(|page| Some(read_page(&page, page.bounds().ok()?).0))
+                .and_then(|page| Some(read_page(&page, page.bounds().ok()?).headings))
                 .unwrap_or_default()
         })
     }
 }
 
-fn add_section(masks: &mut Vec<Rect>, bounds: Rect, top: f32, bottom: f32) {
-    let top = top.max(bounds.y0);
-    let bottom = bottom.min(bounds.y1);
-    if bottom > top {
-        masks.retain(|r| r.y0 < top || r.y1 > bottom);
-        masks.push(Rect {
-            y0: top,
-            y1: bottom,
-            ..bounds
+fn add_section(
+    masks: &mut Vec<Answer>,
+    lines: &[(Rect, Option<u32>)],
+    top: f32,
+    bottom: f32,
+) {
+    let mut items: Vec<Answer> = Vec::new();
+    for &(area, number) in lines {
+        let middle = (area.y0 + area.y1) * 0.5;
+        if middle < top || middle >= bottom {
+            continue;
+        }
+        /* A confirmed key can start with the continuation of an answer from the
+         * previous page, or have unnumbered paragraphs. Keep that text hidden too. */
+        let new_paragraph = items.last().is_none_or(|item| {
+            item.number.is_none() && area.y0 - item.area.y1 > area.height() * 0.5
         });
+        if number.is_some() || new_paragraph {
+            items.push(Answer { area, number });
+        } else if let Some(item) = items.last_mut() {
+            item.area.x0 = item.area.x0.min(area.x0);
+            item.area.x1 = item.area.x1.max(area.x1);
+            item.area.y1 = item.area.y1.max(area.y1);
+        }
     }
+    masks.retain(|m| {
+        !items.iter().any(|item| {
+            item.area
+                .contains((m.area.x0 + m.area.x1) * 0.5, (m.area.y0 + m.area.y1) * 0.5)
+        })
+    });
+    masks.extend(items);
+    masks.sort_by(|a, b| a.area.y0.total_cmp(&b.area.y0));
 }
 
-fn read_page(page: &Page, bounds: Rect) -> (Vec<Heading>, Vec<Rect>, bool, Option<Rect>) {
+fn read_page(page: &Page, bounds: Rect) -> PageText {
+    let mut result = PageText::default();
     let Ok(text) = page.to_text_page(TextPageFlags::empty()) else {
-        return (Vec::new(), Vec::new(), false, None);
+        return result;
     };
     let mut lines = Vec::new();
     for block in text.blocks() {
@@ -197,11 +239,7 @@ fn read_page(page: &Page, bounds: Rect) -> (Vec<Heading>, Vec<Rect>, bool, Optio
         }
     }
     lines.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
-    let mut headings = Vec::new();
-    let mut masks = Vec::new();
-    let mut first_body = None;
     let mut practice = false;
-    let mut body: Option<Rect> = None;
     for (area, label, answer_x) in lines {
         let lower = label.trim();
         /* Running heads and footers can repeat a section name on every page. */
@@ -209,18 +247,15 @@ fn read_page(page: &Page, bounds: Rect) -> (Vec<Heading>, Vec<Rect>, bool, Optio
         if lower.is_empty() || !(0.065..0.95).contains(&fraction) {
             continue;
         }
-        let body = body.get_or_insert(area);
-        body.x0 = body.x0.min(area.x0);
-        body.x1 = body.x1.max(area.x1);
-        body.y1 = body.y1.max(area.y1);
-        first_body.get_or_insert_with(|| {
-            lower
-                .trim_start_matches(|c: char| c.is_ascii_digit())
-                .starts_with(". ")
-                && lower.starts_with(|c: char| c.is_ascii_digit())
+        let number = lower.split_once(['.', ')']).and_then(|(digits, rest)| {
+            (digits.bytes().all(|c| c.is_ascii_digit())
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace)))
+            .then(|| digits.parse::<u32>().ok())
+            .flatten()
         });
+        result.lines.push((area, number));
         if answer_heading(lower) || next_heading(lower) {
-            headings.push(Heading {
+            result.headings.push(Heading {
                 area,
                 answers: answer_heading(lower),
             });
@@ -240,15 +275,18 @@ fn read_page(page: &Page, bounds: Rect) -> (Vec<Heading>, Vec<Rect>, bool, Optio
         if practice && (lower.starts_with("answer:") || inline) {
             /* Only the text after the label, with a little room around the glyphs. */
             if let Some(x) = answer_x {
-                masks.push(Rect {
-                    x0: x - 1.0,
-                    ..area
+                result.inline.push(Answer {
+                    area: Rect {
+                        x0: x - 1.0,
+                        ..area
+                    },
+                    number: None,
                 });
             }
             practice = false;
         }
     }
-    (headings, masks, first_body.unwrap_or(false), body)
+    result
 }
 
 #[cfg(test)]
@@ -256,14 +294,7 @@ mod tests {
     use super::*;
     use crate::testutil::pdf;
 
-    #[test]
-    fn an_inline_answer_leaves_the_prompt_and_example_visible() {
-        let text = concat!(
-            "BT /F1 12 Tf 30 300 Td 24 TL ",
-            "(Example: printing an integer) Tj T* (Answer: sample output) Tj T* ",
-            "(Exercise 1. What prints? Answer: secret output) Tj T* ",
-            "(Exercise 2. What prints next?) Tj ET",
-        );
+    fn document(text: &str) -> Document {
         let content =
             format!("<< /Length {} >>\nstream\n{}\nendstream", text.len(), text);
         let bytes = pdf(&[
@@ -274,15 +305,45 @@ mod tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             &content,
         ]);
-        let doc = Document::from_bytes(&bytes, "pdf").unwrap();
+        Document::from_bytes(&bytes, "pdf").unwrap()
+    }
+
+    #[test]
+    fn numbered_answers_stop_at_the_next_question_section() {
+        let doc = document(concat!(
+            "BT /F1 12 Tf 30 350 Td 24 TL (Chapter summary) Tj T* ",
+            "(Answers to exercises) Tj T* (9. First solution) Tj T* ",
+            "(continued on this line.) Tj T* (10. Second solution) Tj T* ",
+            "(Practice Programs) Tj T* (1. Write a program.) Tj ET"
+        ));
+        let page = doc.load_page(0).unwrap();
+        let mut answers = AnswerPages::default();
+        let masks = answers.masks(0, &page, &doc);
+        assert_eq!(masks.len(), 2);
+        assert_eq!((masks[0].number, masks[1].number), (Some(9), Some(10)));
+        let y = |word| page.search(word, 1).unwrap()[0].ul.y;
+        assert!(masks[0].area.y0 > y("Answers to exercises"));
+        assert!(masks[0].area.y1 > y("continued"));
+        assert!(masks[0].area.y1 < masks[1].area.y0);
+        assert!(masks[1].area.y1 < y("Practice Programs"));
+    }
+
+    #[test]
+    fn an_inline_answer_leaves_the_prompt_and_example_visible() {
+        let doc = document(concat!(
+            "BT /F1 12 Tf 30 300 Td 24 TL ",
+            "(Example: printing an integer) Tj T* (Answer: sample output) Tj T* ",
+            "(Exercise 1. What prints? Answer: secret output) Tj T* ",
+            "(Exercise 2. What prints next?) Tj ET",
+        ));
         let page = doc.load_page(0).unwrap();
         let mut answers = AnswerPages::default();
         let masks = answers.masks(0, &page, &doc);
         assert_eq!(masks.len(), 1);
         let text_left = |word| page.search(word, 1).unwrap()[0].ul;
-        assert!(masks[0].x0 > text_left("What prints?").x);
-        assert!(masks[0].x0 <= text_left("secret output").x);
-        assert!(masks[0].y0 > text_left("sample output").y);
-        assert!(masks[0].y1 < text_left("What prints next?").y);
+        assert!(masks[0].area.x0 > text_left("What prints?").x);
+        assert!(masks[0].area.x0 <= text_left("secret output").x);
+        assert!(masks[0].area.y0 > text_left("sample output").y);
+        assert!(masks[0].area.y1 < text_left("What prints next?").y);
     }
 }

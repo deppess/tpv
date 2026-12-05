@@ -15,7 +15,7 @@ use mupdf::{
 
 use crate::image::clear_border;
 use crate::{
-    answers::AnswerPages,
+    answers::{Answer, AnswerPages},
     config::Config,
     globals::{CONFIG, RENDER_SCALE, RUNNING},
     image::{recolor_pixels, Image, Region},
@@ -73,7 +73,7 @@ pub enum RendererResult {
     Image {
         page: usize,
         data: Option<Arc<RwLock<Image>>>,
-        covers: Vec<(usize, mupdf::Rect)>,
+        covers: Vec<(usize, Answer)>,
     },
     AnswerRevealed(usize, usize),
     /* Matches found since the last batch, by the search `generation`, with how many
@@ -322,10 +322,10 @@ impl RendererInnerState<'_> {
                         .filter(|r| {
                             !masks.iter().enumerate().any(|(i, mask)| {
                                 !revealed.contains(&(index, i))
-                                    && r.x0 < mask.x1
-                                    && mask.x0 < r.x1
-                                    && r.y0 < mask.y1
-                                    && mask.y0 < r.y1
+                                    && r.x0 < mask.area.x1
+                                    && mask.area.x0 < r.x1
+                                    && r.y0 < mask.area.y1
+                                    && mask.area.y0 < r.y1
                             })
                         })
                         .collect::<Vec<_>>();
@@ -400,7 +400,7 @@ impl RendererInnerState<'_> {
         }
     }
 
-    fn answer_covers(&mut self, index: usize) -> Vec<(usize, mupdf::Rect)> {
+    fn answer_covers(&mut self, index: usize) -> Vec<(usize, Answer)> {
         if !self.config.viewer.hide_answers {
             return Vec::new();
         }
@@ -409,7 +409,7 @@ impl RendererInnerState<'_> {
             return Vec::new();
         };
         let mut covers = Vec::new();
-        for (i, rect) in self
+        for (i, answer) in self
             .answers
             .masks(index, page, &self.document)
             .iter()
@@ -420,11 +420,14 @@ impl RendererInnerState<'_> {
             }
             covers.push((
                 i,
-                mupdf::Rect {
-                    x0: rect.x0 - bounds.x0,
-                    y0: rect.y0 - bounds.y0,
-                    x1: rect.x1 - bounds.x0,
-                    y1: rect.y1 - bounds.y0,
+                Answer {
+                    number: answer.number,
+                    area: mupdf::Rect {
+                        x0: answer.area.x0 - bounds.x0,
+                        y0: answer.area.y0 - bounds.y0,
+                        x1: answer.area.x1 - bounds.x0,
+                        y1: answer.area.y1 - bounds.y0,
+                    },
                 },
             ));
         }
