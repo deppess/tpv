@@ -209,11 +209,9 @@ fn read_page(page: &Page, bounds: Rect) -> (Vec<Heading>, Vec<Rect>, bool, Optio
         if lower.is_empty() || !(0.065..0.95).contains(&fraction) {
             continue;
         }
-        let body = body.get_or_insert(Rect {
-            y0: area.y0,
-            y1: area.y1,
-            ..bounds
-        });
+        let body = body.get_or_insert(area);
+        body.x0 = body.x0.min(area.x0);
+        body.x1 = body.x1.max(area.x1);
         body.y1 = body.y1.max(area.y1);
         first_body.get_or_insert_with(|| {
             lower

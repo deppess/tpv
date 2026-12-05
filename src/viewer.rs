@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    ops::Range,
     sync::{atomic::Ordering, Arc, RwLock},
 };
 
@@ -27,6 +28,12 @@ pub struct DisplayRect {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+/* The terminal text cells that cover part of a page. */
+pub struct AnswerCover {
+    pub columns: Range<u16>,
+    pub rows: Range<u16>,
 }
 
 impl DisplayRect {
@@ -67,8 +74,6 @@ pub struct Viewer {
     revealed_pages: HashSet<usize>,
 
     pub images: HashMap<usize, Arc<RwLock<Image>>>,
-    /* Covered images waiting for their revealed replacements to be placed */
-    replaced_covers: Vec<Arc<RwLock<Image>>>,
     /* Coarse whole pages kept under a sharp part, so that past its edge the page shows
      * rather than nothing until the next part arrives */
     under: HashMap<usize, Arc<RwLock<Image>>>,
@@ -99,7 +104,6 @@ impl Viewer {
             answer_covers: HashMap::new(),
             revealed_pages: HashSet::new(),
             images: HashMap::new(),
-            replaced_covers: Vec::new(),
             under: HashMap::new(),
             invalidated: HashSet::new(),
             scheduled4render: HashMap::new(),
@@ -125,7 +129,6 @@ impl Viewer {
         self.cumulative_heights = cumulative_heights.to_owned();
         self.widths = widths.to_owned();
         self.links = links.to_owned();
-        self.answer_covers.clear();
         for page in std::mem::take(&mut self.revealed_pages) {
             self.remove_image(page);
         }
@@ -493,16 +496,45 @@ impl Viewer {
     }
 
     pub fn intersect_answer(&self, mouse: MouseEvent) -> Option<(usize, usize)> {
+        let vp = viewport();
+        let col = (f64::from(mouse.column) / vp.pxpercol) as u16;
+        let row = (f64::from(mouse.row) / vp.pxperrow) as u16;
+        self.visible_answer_covers().into_iter().rev().find_map(
+            |(page, answer, cover)| {
+                (cover.columns.contains(&col) && cover.rows.contains(&row))
+                    .then_some((page, answer))
+            },
+        )
+    }
+
+    pub fn visible_answer_covers(&self) -> Vec<(usize, usize, AnswerCover)> {
         if self.answer_covers.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let (page, x, y) = self.pointer_on_page(mouse)?;
-        /* A cover painted into any part of the clicked pixel counts. */
-        let pixel = 1.0 / self.scale;
-        self.answer_covers.get(&page)?.iter().find_map(|(i, r)| {
-            (x < r.x1 && r.x0 < x + pixel && y < r.y1 && r.y0 < y + pixel)
-                .then_some((page, *i))
-        })
+        let vp = viewport();
+        if vp.pxpercol <= 0.0 || vp.pxperrow <= 0.0 {
+            return Vec::new();
+        }
+        let mut visible = Vec::new();
+        for (page, rect) in self.calculate_display_bounds() {
+            let Some(covers) = self.answer_covers.get(&page) else {
+                continue;
+            };
+            let cells = |start: f32, end: f32, origin: i32, step: f64, from, count| {
+                let at = |x| f64::from(origin as f32 + x * self.scale) / step;
+                let first = (at(start).floor() as u16).min(count);
+                let last = (at(end).ceil() as u16).min(count);
+                (from + first)..(from + last)
+            };
+            for &(answer, r) in covers {
+                let columns = cells(r.x0, r.x1, rect.x, vp.pxpercol, vp.col, vp.cols);
+                let rows = cells(r.y0, r.y1, rect.y, vp.pxperrow, vp.row, vp.rows);
+                if !columns.is_empty() && !rows.is_empty() {
+                    visible.push((page, answer, AnswerCover { columns, rows }));
+                }
+            }
+        }
+        visible
     }
 
     pub fn first_answer(&self) -> Option<(usize, usize)> {
@@ -510,9 +542,14 @@ impl Viewer {
         Some((self.page_view, *answer))
     }
 
-    pub fn answer_revealed(&mut self, page: usize) {
+    pub fn answer_revealed(&mut self, page: usize, answer: usize) {
         self.revealed_pages.insert(page);
-        self.invalidate_pages(&[page]);
+        if let Some(covers) = self.answer_covers.get_mut(&page) {
+            covers.retain(|(index, _)| *index != answer);
+            if covers.is_empty() {
+                self.answer_covers.remove(&page);
+            }
+        }
     }
 
     fn set_covers(&mut self, page: usize, covers: Vec<(usize, Rect)>) {
@@ -552,16 +589,7 @@ impl Viewer {
          * it; a whole one arriving needs nothing under it */
         let whole = self.whole_page(page);
         let is_whole = |i: &Arc<RwLock<Image>>| covers(i.read().unwrap().region(), whole);
-        let revealed = self
-            .answer_covers
-            .get(&page)
-            .is_some_and(|old| old.len() > answer_covers.len());
-        if revealed {
-            self.replaced_covers.extend(self.images.get(&page).cloned());
-            self.replaced_covers.extend(self.under.get(&page).cloned());
-        }
-        self.set_covers(page, answer_covers);
-        let stale = self.invalidated.remove(&page) || revealed;
+        let stale = self.invalidated.remove(&page);
         let new_whole = is_whole(&image);
         if let Some(old) = self.images.remove(&page) {
             if !new_whole && !stale && is_whole(&old) {
@@ -593,6 +621,7 @@ impl Viewer {
             self.scheduled4render.remove(&page);
         }
         self.images.insert(page, image);
+        self.set_covers(page, answer_covers);
         self.failures.remove(&page);
 
         /* The oldest images go first. Pages on screen or kept ready stay: dropping
@@ -609,11 +638,6 @@ impl Viewer {
                 self.remove_image(oldest);
             }
         }
-    }
-
-    /* Drop the covered images inside the frame that places their replacements. */
-    pub fn drop_replaced_covers(&mut self) {
-        self.replaced_covers.clear();
     }
 
     fn remove_image(&mut self, page: usize) {

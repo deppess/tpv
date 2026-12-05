@@ -39,6 +39,7 @@ pub struct App {
     /* When dark pages were last toggled, so that holding the key can't flood the
      * renderer */
     pub inverse_toggled: Option<Instant>,
+    pub inverse: bool,
     /* Why the viewer has to stop: the terminal or a helper thread is gone */
     pub fatal: Option<String>,
     /* The images placed by the last frame; `None` forces placing them again */
@@ -332,8 +333,8 @@ pub fn handle_result(
         RendererResult::Image { page, data, covers } => {
             viewer.handle_image(page, data, covers);
         }
-        RendererResult::AnswerRevealed(page) => {
-            viewer.answer_revealed(page);
+        RendererResult::AnswerRevealed(page, answer) => {
+            viewer.answer_revealed(page, answer);
             app.message = Some("Answer revealed".to_owned());
         }
         RendererResult::SearchProgress {

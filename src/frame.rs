@@ -4,6 +4,9 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use crossterm::cursor::MoveTo;
+use crossterm::style::{
+    Color, Print, ResetColor, SetBackgroundColor, SetForegroundColor,
+};
 use crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
 };
@@ -68,7 +71,7 @@ pub fn draw_frame(
     for id in hide {
         graphics::terminal_graphics_hide(id)?;
     }
-    viewer.drop_replaced_covers();
+    draw_answer_covers(&mut out, viewer, app.inverse).map_err(write_error)?;
     app.shown = Some(shown);
     if let Mode::Help { scroll } = app.mode {
         ui::draw_help(&app.help, scroll).map_err(write_error)?;
@@ -85,6 +88,57 @@ pub fn draw_frame(
     queue!(out, EndSynchronizedUpdate).map_err(write_error)?;
     out.flush().map_err(write_error)?;
     Ok(displayed)
+}
+
+/* Clearing the terminal text cells on the next frame reveals the existing image. */
+fn draw_answer_covers(
+    out: &mut impl Write,
+    viewer: &Viewer,
+    inverse: bool,
+) -> io::Result<()> {
+    let covers = viewer.visible_answer_covers();
+    if covers.is_empty() {
+        return Ok(());
+    }
+    let color = |slot, fallback| {
+        let [r, g, b] = paint(slot).rgb().unwrap_or(fallback);
+        Color::Rgb { r, g, b }
+    };
+    let (paper, text) = if inverse {
+        (
+            color(Slot::PagesDarkBackground, [30, 30, 36]),
+            color(Slot::PagesDarkText, [220, 220, 224]),
+        )
+    } else {
+        (
+            Color::Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            Color::Black,
+        )
+    };
+    queue!(out, SetBackgroundColor(paper), SetForegroundColor(text))?;
+    for (_, _, cover) in covers {
+        let width = cover.columns.len();
+        let label = ui::truncate("Answer hidden", width);
+        let spaces = " ".repeat(width);
+        let mut rows = cover.rows;
+        if let Some(first) = rows.next() {
+            let pad = " ".repeat(width - ui::columns(&label));
+            queue!(
+                out,
+                MoveTo(cover.columns.start, first),
+                Print(label),
+                Print(pad)
+            )?;
+        }
+        for row in rows {
+            queue!(out, MoveTo(cover.columns.start, row), Print(&spaces))?;
+        }
+    }
+    queue!(out, ResetColor)
 }
 
 /* Tints under the see-through panels on screen */

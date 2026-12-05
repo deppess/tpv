@@ -148,6 +148,7 @@ pub fn handle_key(
                 return false;
             }
             tell_renderer(renderer, app, RendererAction::ToggleInverse);
+            app.inverse = !app.inverse;
             viewer.invalidate_registry();
         }
         ConfigAction::HalfPageDown => viewer.scroll_screens(0.5 * times as f32),

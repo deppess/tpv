@@ -75,7 +75,7 @@ Search ignores case. It runs alongside the pages, so they keep drawing and scrol
 
 ## Hidden answers
 
-tpv covers clearly marked answer keys and answers to exercises when it can find their boundaries. Problems and worked examples stay visible. Click a cover to reveal it, or press `a` to reveal the next cover on the current page. Answers stay revealed until the PDF closes or reloads. Search skips covered text.
+tpv hides clearly marked answer keys and answers to exercises when it can find their boundaries. Click **Answer hidden**, or press `a` to reveal the next answer on the current page. The label and its blank area are drawn over the PDF in terminal cells, so the edges can extend slightly past the answer, especially when zoomed out. Answers stay revealed until the PDF closes or reloads. Search skips hidden answers.
 
 Set `hide_answers = false` under `[viewer]` to turn this off. Detection depends on the book's headings, bookmarks, or text, so some layouts and scanned pages may have no covers.
 

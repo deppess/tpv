@@ -167,6 +167,7 @@ fn main() {
         pointer: PointerShape::Default,
         save_due: None,
         inverse_toggled: None,
+        inverse: false,
         fatal: None,
         shown: None,
         title: frame_title(None, None, &arg),

@@ -75,7 +75,7 @@ pub enum RendererResult {
         data: Option<Arc<RwLock<Image>>>,
         covers: Vec<(usize, mupdf::Rect)>,
     },
-    AnswerRevealed(usize),
+    AnswerRevealed(usize, usize),
     /* Matches found since the last batch, by the search `generation`, with how many
      * of the `total` pages it has searched; it's done when they're all searched */
     SearchProgress {
@@ -400,12 +400,7 @@ impl RendererInnerState<'_> {
         }
     }
 
-    fn cover_answers(
-        &mut self,
-        index: usize,
-        pixmap: &mut Pixmap,
-        scale: f32,
-    ) -> Vec<(usize, mupdf::Rect)> {
+    fn answer_covers(&mut self, index: usize) -> Vec<(usize, mupdf::Rect)> {
         if !self.config.viewer.hide_answers {
             return Vec::new();
         }
@@ -413,15 +408,6 @@ impl RendererInnerState<'_> {
         let Ok(bounds) = page.bounds() else {
             return Vec::new();
         };
-        let color = if self.inverse {
-            page_color(Slot::PagesDarkText, [220, 220, 224], 255).0
-        } else {
-            [52, 54, 62]
-        };
-        let (origin_x, origin_y) = (pixmap.x(), pixmap.y());
-        let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
-        let n = pixmap.n() as usize;
-        let pad = padding() as i32;
         let mut covers = Vec::new();
         for (i, rect) in self
             .answers
@@ -431,22 +417,6 @@ impl RendererInnerState<'_> {
         {
             if self.revealed.contains(&(index, i)) {
                 continue;
-            }
-            let x0 =
-                ((rect.x0 * scale).floor() as i32 - origin_x).clamp(pad, width - pad);
-            let x1 = ((rect.x1 * scale).ceil() as i32 - origin_x).clamp(pad, width - pad);
-            let y0 =
-                ((rect.y0 * scale).floor() as i32 - origin_y).clamp(pad, height - pad);
-            let y1 =
-                ((rect.y1 * scale).ceil() as i32 - origin_y).clamp(pad, height - pad);
-            let samples = pixmap.samples_mut();
-            for y in y0..y1 {
-                let start = (y * width + x0) as usize * n;
-                let end = (y * width + x1) as usize * n;
-                for pixel in samples[start..end].chunks_exact_mut(n) {
-                    pixel[..3].copy_from_slice(&color);
-                    pixel[3] = 255;
-                }
             }
             covers.push((
                 i,
@@ -540,7 +510,7 @@ fn render_loop(
             }
             RendererAction::RevealAnswer(page, answer) => {
                 if state.revealed.insert((page, answer)) {
-                    wake(Wake::Rendered(RendererResult::AnswerRevealed(page)));
+                    wake(Wake::Rendered(RendererResult::AnswerRevealed(page, answer)));
                 }
             }
             RendererAction::Search(needle) => {
@@ -583,7 +553,7 @@ fn render_loop(
                     recolor_pixels(pixmap.samples_mut(), n, background, text);
                 }
                 state.highlight(page, &mut pixmap, render);
-                let covers = state.cover_answers(page, &mut pixmap, render);
+                let covers = state.answer_covers(page);
 
                 let Ok(image) = Image::new(
                     &pixmap,
